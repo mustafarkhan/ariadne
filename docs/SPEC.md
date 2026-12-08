@@ -119,6 +119,17 @@ The ROS default is therefore VO off. To make VO earn its place:
    where vision should pay off.
 4. Use VO as a fault monitor first (detect slip and gyro failure), fusion second.
 
+**v0.2 test campaign findings** (`docs/TEST_CAMPAIGN.md`): wheel scale is now a
+filter state and a sky gate rejects GNSS deep underground (both fixed). Open:
+
+- **AR-12 (new): detect wheel spin and stall** (motor current, bumper, or a range
+  or depth scan that stops changing while the wheels turn) and stop trusting wheel
+  distance while it lasts. In Gazebo the estimate ran 13–30 m away while the robot
+  was wedged against a wall.
+- **AR-13 (new): return with Nav2 and a local costmap**, ideally teach-and-repeat
+  on the scans recorded on the way in. The campaign's stand-in planner gets home
+  in ≥ 94 % of 25 m missions but fails often beyond 50 m.
+
 - **Simulation only so far.** The tunnels are procedural ray-cast worlds at
   64×48 px with assumed noise. Numbers say whether the design works, not how a
   real robot will perform.

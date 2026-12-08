@@ -132,3 +132,27 @@ def test_linkloss_return_disabled_holds_safe():
     sup.heartbeat(0.0)
     sup.step(0.6, 0.0, 0.1, 10)
     assert sup.step(2.0, 0.0, 0.1, 10).mode == Mode.HOLD_SAFE
+
+
+def test_sky_gate_rejects_fixes_deep_underground():
+    from ariadne.plausibility import SkyGate
+
+    g = SkyGate(max_depth_m=10.0)
+    g.set_entry((0.0, 0.0))
+    assert g.allow_gnss((3.0, 4.0))
+    assert not g.allow_gnss((30.0, 0.0))
+    assert g.rejected == 1
+
+
+def test_wheel_scale_state_keeps_filter_consistent():
+    """A 4 % wheel scale error over 100 m must stay inside the reported 3-sigma."""
+    import numpy as np
+
+    from ariadne.fusion import PlanarEKF
+
+    ekf = PlanarEKF()
+    ekf.reset(np.zeros(3))
+    for _ in range(500):
+        ekf.predict(0.2 * 1.04, 0.0, 0.2)  # wheels over-report by 4 %, robot drives 100 m straight
+    err = abs(ekf.pose[0] - 100.0)
+    assert err < 3 * ekf.position_std

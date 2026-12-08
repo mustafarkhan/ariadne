@@ -67,17 +67,32 @@ class World:
         t = np.clip(((xy - a) * ab).sum(1) / (ab * ab).sum(1).clip(1e-9), 0, 1)
         return float(np.min(np.linalg.norm(a + ab * t[:, None] - xy, axis=1)))
 
+    def dist_to_walls(self, xy: np.ndarray) -> float:
+        return _dist_to_walls(self, xy)
 
-def make_tunnel(seed: int, length_m: float = 220.0, width: float | None = None, step: float = 4.0) -> World:
-    """A winding tunnel: random-walk centreline, constant width, niches for texture variety."""
+
+def _dist_to_walls(world: "World", xy: np.ndarray) -> float:
+    a, b = world.walls[:, :2], world.walls[:, 2:]
+    ab = b - a
+    t = np.clip(((xy - a) * ab).sum(1) / (ab * ab).sum(1).clip(1e-9), 0, 1)
+    return float(np.min(np.linalg.norm(a + ab * t[:, None] - xy, axis=1)))
+
+
+def make_tunnel(seed: int, length_m: float = 220.0, width: float | None = None, step: float = 4.0,
+                width_range: tuple = (3.0, 4.5), roughness: float = 0.15, turn_sigma: float = 0.12,
+                sharp_p: float = 0.05) -> World:
+    """A winding tunnel: random-walk centreline, constant width, rough walls.
+
+    width_range, roughness (wall jitter, m), turn_sigma (rad per step) and sharp_p (chance of a
+    sharp bend per step) let the campaign build pipes, metro tunnels, mine drifts and rubble."""
     rng = np.random.default_rng(seed)
-    width = width or float(rng.uniform(3.0, 4.5))
+    width = width or float(rng.uniform(*width_range))
     pts = [np.zeros(2)]
     heading = 0.0
     turn = 0.0
     for _ in range(int(length_m / step)):
-        turn = 0.7 * turn + rng.normal(0, 0.12)
-        if rng.random() < 0.05:  # occasional sharp bend (junction, rock fall bypass)
+        turn = 0.7 * turn + rng.normal(0, turn_sigma)
+        if rng.random() < sharp_p:  # occasional sharp bend (junction, rock fall bypass)
             turn += rng.choice([-1, 1]) * rng.uniform(0.4, 0.8)
         heading += float(np.clip(turn, -0.7, 0.7))
         pts.append(pts[-1] + step * np.array([math.cos(heading), math.sin(heading)]))
@@ -89,7 +104,7 @@ def make_tunnel(seed: int, length_m: float = 220.0, width: float | None = None, 
     nv /= np.linalg.norm(nv, axis=1, keepdims=True)
     walls, u0, pipes = [], [], []
     for side in (1, -1):
-        jitter = rng.normal(0, 0.15, size=len(c))  # rough rock walls
+        jitter = rng.normal(0, roughness, size=len(c))  # rough rock walls
         off = c + side * nv * (width / 2 + jitter[:, None])
         u = 0.0
         for i in range(len(off) - 1):
@@ -97,8 +112,8 @@ def make_tunnel(seed: int, length_m: float = 220.0, width: float | None = None, 
             u0.append(u)
             u += float(np.linalg.norm(off[i + 1] - off[i]))
             pipes.append(float(rng.uniform(1.0, 2.4)) if rng.random() < 0.35 else -1.0)
-    # end caps
-    for end, k in ((0, 0), (-1, len(c) - 1)):
+    # end cap at the far end only: the near end is the portal, open to the outside
+    for end, k in ((-1, len(c) - 1),):
         a = c[k] + nv[k] * width / 2
         b = c[k] - nv[k] * width / 2
         walls.append([*a, *b])

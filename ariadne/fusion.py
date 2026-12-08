@@ -1,9 +1,11 @@
 """Error-state-free planar EKF that fuses wheels, gyro, learned VO and absolute fixes.
 
-State: x = [x, y, yaw, gyro_bias, cx, cy, cyaw]. The last three are a *stochastic
+State: x = [x, y, yaw, gyro_bias, cx, cy, cyaw, wheel_scale]. cx, cy, cyaw are a *stochastic
 clone* of the pose at the previous VO keyframe, so a VO delta (a relative
 measurement between two frames) is fused correctly with its cross-covariance
-instead of being treated as an absolute fix.
+instead of being treated as an absolute fix. wheel_scale is a correction factor on wheel
+distance: a scale error is systematic, so treating it as white noise makes the filter
+overconfident on long runs (found by the test campaign: NEES ~100 without it).
 
 Sources and how they enter:
   wheels + gyro   prediction (translation from wheels, rotation from the gyro)
@@ -26,6 +28,8 @@ import numpy as np
 
 from . import se2
 
+N = 8  # state size
+
 # chi-square 99 % quantiles, 2 and 3 degrees of freedom
 CHI2_99 = {2: 9.21, 3: 11.34}
 
@@ -38,6 +42,8 @@ class FusionConfig:
     gyro_bias_walk: float = 1e-4  # rad/s/sqrt(s)
     init_bias_sigma: float = 0.003  # rad/s, before the standstill calibration
     init_pose_sigma: tuple[float, float, float] = (0.05, 0.05, 0.02)
+    init_scale_sigma: float = 0.05  # wheel distance scale error (tyre/track wear, slip on the surface)
+    scale_walk_per_sqrt_m: float = 0.003  # scale changes as the floor changes
     gate_absolute: bool = True  # reject absolute fixes that fail the chi-square test
     vo_gate: bool = True
 
@@ -53,9 +59,10 @@ class PlanarEKF:
     cfg: FusionConfig = field(default_factory=FusionConfig)
 
     def __post_init__(self):
-        self.x = np.zeros(7)
+        self.x = np.zeros(N)
         s = self.cfg.init_pose_sigma
-        self.P = np.diag([s[0] ** 2, s[1] ** 2, s[2] ** 2, self.cfg.init_bias_sigma**2, 0, 0, 0]).astype(float)
+        self.P = np.diag([s[0] ** 2, s[1] ** 2, s[2] ** 2, self.cfg.init_bias_sigma**2, 0, 0, 0,
+                          self.cfg.init_scale_sigma**2]).astype(float)
         self.clone()
         self.distance = 0.0
 
@@ -84,16 +91,22 @@ class PlanarEKF:
     def clone(self):
         """Start a new VO interval: copy the current pose into the clone slots."""
         self.x[4:7] = self.x[:3]
-        T = np.eye(7)
+        T = np.eye(N)
         T[4:7, :] = 0
         T[4:7, :3] = np.eye(3)
         self.P = T @ self.P @ T.T
 
     # -- prediction -----------------------------------------------------------------------
-    def predict(self, wheel_dist: float, gyro_rate: float, dt: float, wheel_lat: float = 0.0):
-        """Propagate with wheel distance (m, signed) and gyro yaw rate (rad/s) over dt."""
+    def predict(self, wheel_dist: float, gyro_rate: float, dt: float, wheel_lat: float = 0.0,
+                gyro_ok: bool = True, yaw_rate_sigma: float = 0.0):
+        """Propagate with wheel distance (m, signed) and gyro yaw rate (rad/s) over dt.
+
+        gyro_ok=False: the gyro has failed and gyro_rate is a fallback (track-differential yaw
+        rate). The bias state is not applied and yaw_rate_sigma (rad/s, 1-sigma) is added."""
         c = self.cfg
-        dyaw = (gyro_rate - self.x[3]) * dt
+        dyaw = (gyro_rate - (self.x[3] if gyro_ok else 0.0)) * dt
+        raw = wheel_dist
+        wheel_dist = raw * (1.0 + self.x[7])  # scale-corrected distance
         # translate along the mid-step heading
         delta = np.array([wheel_dist, wheel_lat, dyaw])
         mid = self.x[:3].copy()
@@ -101,23 +114,26 @@ class PlanarEKF:
         new = se2.compose(mid, np.array([wheel_dist, wheel_lat, 0.0]))
         new[2] = se2.wrap(self.x[2] + dyaw)
         jx, ju = se2.compose_jacobians(mid, delta)
-        F = np.eye(7)
+        F = np.eye(N)
         F[:3, :3] = jx
-        F[2, 3] = -dt  # yaw depends on the bias
-        F[0:2, 3] = jx[0:2, 2] * (-dt / 2)
-        G = np.zeros((7, 3))
+        if gyro_ok:
+            F[2, 3] = -dt  # yaw depends on the bias
+            F[0:2, 3] = jx[0:2, 2] * (-dt / 2)
+        F[:3, 7] = ju[:, 0] * raw  # pose depends on the scale correction
+        G = np.zeros((N, 3))
         G[:3, :] = ju
         d = abs(wheel_dist)
         Q_u = np.diag(
             [
                 (c.wheel_trans_sigma_per_m**2) * max(d, 1e-6),
                 (c.wheel_lat_sigma_per_m**2) * max(d, 1e-6),
-                (c.gyro_noise_density**2) * dt,
+                (c.gyro_noise_density**2) * dt + (yaw_rate_sigma * dt) ** 2,
             ]
         )
         self.x[:3] = new
         self.P = F @ self.P @ F.T + G @ Q_u @ G.T
         self.P[3, 3] += (c.gyro_bias_walk**2) * dt
+        self.P[7, 7] += (c.scale_walk_per_sqrt_m**2) * abs(raw)
         self.distance += d
 
     # -- updates --------------------------------------------------------------------------
@@ -132,7 +148,7 @@ class PlanarEKF:
         K = self.P @ H.T @ Si
         self.x = self.x + K @ r
         self.x[2] = se2.wrap(self.x[2])
-        I_KH = np.eye(7) - K @ H
+        I_KH = np.eye(N) - K @ H
         self.P = I_KH @ self.P @ I_KH.T + K @ R @ K.T  # Joseph form
         return UpdateResult(True, nis)
 
@@ -145,7 +161,7 @@ class PlanarEKF:
         Rt = np.array([[cth, sth], [-sth, cth]])
         d = pose[:2] - cpose[:2]
         dRt = np.array([[-sth, cth], [-cth, -sth]])
-        H = np.zeros((3, 7))
+        H = np.zeros((3, N))
         H[0:2, 0:2] = Rt
         H[0:2, 4:6] = -Rt
         H[0:2, 6] = dRt @ d
@@ -161,14 +177,14 @@ class PlanarEKF:
 
         Used for the start-up calibration and again whenever the robot holds (e.g. after a
         link loss), which resets most of the heading drift a cheap MEMS gyro builds up."""
-        H = np.zeros((1, 7))
+        H = np.zeros((1, N))
         H[0, 3] = 1.0
         R = np.array([[self.cfg.gyro_noise_density**2 / dt]])
         return self._update(np.array([gyro_rate - self.x[3]]), H, R, gate=False)
 
     def update_position(self, xy: np.ndarray, cov: np.ndarray, gate: bool | None = None) -> UpdateResult:
         """Absolute position fix (GNSS, surveyed marker, entry gate)."""
-        H = np.zeros((2, 7))
+        H = np.zeros((2, N))
         H[0, 0] = H[1, 1] = 1.0
         g = self.cfg.gate_absolute if gate is None else gate
         return self._update(np.asarray(xy, float) - self.x[:2], H, np.asarray(cov, float), g)

@@ -59,7 +59,24 @@ cd ros2 && colcon build && source install/setup.bash
 ros2 launch ariadne_ros ariadne.launch.py vo_checkpoint:=$PWD/../runs/vo.pt return:=true
 ```
 
-## Results (simulation)
+## Test campaign (v0.2)
+
+4,000 simulated missions in 4,000 different tunnels across eight environments
+(modelled on Fukushima, mine collapses, flooded metro, sewers, pipelines,
+earthquake rubble and tunnel fires), plus five full-stack ROS 2 + Gazebo runs.
+Full report: [`docs/TEST_CAMPAIGN.md`](docs/TEST_CAMPAIGN.md).
+
+- Link loss: stops in 0.2–0.3 s in Gazebo (requirement: 1 s), holds, and refuses
+  to drive back when its position std reaches the limit.
+- Spoofed GNSS: 400/400 jumping spoofs rejected; 389/400 slow-walk spoofs rejected
+  with the new "no satellites underground" check (13/400 without it).
+- Drift: 3–5 % of distance in regular tunnels, up to 10–15 % in flooded, reactor
+  and fire scenarios at 200 m.
+- Autonomous return works for short missions (≥ 94 % home at 25 m in regular
+  tunnels) and fails often beyond 50 m. Top gap: wheel spin while wedged against
+  a wall is invisible to wheels + gyro.
+
+## Results (v0.1 benchmark, simulation)
 
 Four held-out procedural tunnels per condition; 100 m in, a spoofed GNSS fix 40 m off at
 50 m, link lost, 10 s hold, then return. Full table: `results/summary.md`.

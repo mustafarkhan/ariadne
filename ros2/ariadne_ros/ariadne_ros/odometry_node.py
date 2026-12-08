@@ -36,6 +36,7 @@ from std_msgs.msg import Float32, String
 from tf2_ros import TransformBroadcaster
 
 from ariadne.fusion import FusionConfig, PlanarEKF
+from ariadne.plausibility import SkyGate
 
 from .image_utils import image_to_array, to_vo_input
 
@@ -64,6 +65,8 @@ class AriadneOdometry(Node):
         p("world_offset_x", 0.0)
         p("world_offset_y", 0.0)
         p("fix_sigma", 0.5)
+        p("fix_is_gnss", True)  # false for surveyed markers, which are valid at any depth
+        p("gnss_max_depth_m", 10.0)  # satellite fixes deeper than this are physically impossible
         p("standstill_speed", 0.01)
         p("standstill_rate", 0.01)
         p("thermal_min_k", 253.0)
@@ -89,6 +92,8 @@ class AriadneOdometry(Node):
         self.odom_pose = None  # latest wheel-odom pose (for the map->odom transform)
         self.still_since = None
         self.rejected = 0
+        self.sky = SkyGate(self.get_parameter("gnss_max_depth_m").value)
+        self.sky.set_entry(self.ekf.pose[:2])  # where the node starts = the portal
         self.vo_count = 0
         self.t0 = time.monotonic()
         self.thermal_range = (g("thermal_min_k"), g("thermal_max_k"))
@@ -142,6 +147,11 @@ class AriadneOdometry(Node):
 
     def on_fix(self, msg: PointStamped):
         s = self.get_parameter("fix_sigma").value
+        if self.get_parameter("fix_is_gnss").value and not self.sky.allow_gnss(self.ekf.pose[:2]):
+            self.rejected += 1
+            self.get_logger().warn("GNSS fix while deep underground: repeater or spoofer, ignored",
+                                   throttle_duration_sec=5.0)
+            return
         r = self.ekf.update_position(np.array([msg.point.x, msg.point.y]), np.eye(2) * s * s)
         if not r.accepted:
             self.rejected += 1

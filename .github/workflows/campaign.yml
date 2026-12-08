@@ -1,0 +1,70 @@
+name: test-campaign
+# Simulation test pipeline.
+#   every PR / push: smoke campaign (~170 tunnels) with safety and honesty gates
+#   nightly + manual: full campaign (~1,600 tunnels) and full-stack Gazebo end-to-end runs
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campaign-smoke:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e . matplotlib
+      - run: python -m ariadne.bench.campaign --seeds 3 --quick --out results/smoke
+      - run: python scripts/check_campaign.py results/smoke/runs.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: campaign-smoke, path: results/smoke }
+
+  campaign-full:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e . matplotlib
+      - run: python -m ariadne.bench.campaign --seeds 20 --out results/campaign
+      - run: python scripts/check_campaign.py results/campaign/runs.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: campaign-full, path: results/campaign }
+
+  gazebo-e2e:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container: osrf/ros:jazzy-desktop-full
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends ros-jazzy-nav2-msgs python3-numpy
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p /ws/src && cp -r ros2/ariadne_ros /ws/src/
+          cd /ws && colcon build --event-handlers console_direct-
+      - name: End-to-end runs (Gazebo + ariadne nodes)
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash
+          for s in 7 11 23; do bash sim/gazebo_e2e/run_e2e.sh /tmp/e2e/service_$s $s service_tunnel 30 3.0; done
+          bash sim/gazebo_e2e/run_e2e.sh /tmp/e2e/sewer_5 5 sewer_pipe 30 3.0
+          python3 sim/gazebo_e2e/check_e2e.py /tmp/e2e/*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: gazebo-e2e, path: /tmp/e2e }
