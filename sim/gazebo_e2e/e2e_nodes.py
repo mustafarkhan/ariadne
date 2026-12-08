@@ -7,7 +7,7 @@ nav        a minimal NavigateToPose server standing in for Nav2 (pure pursuit on
 recorder   logs truth, estimate, mode and cmd_vel; when the mission ends writes result.json with
            the pass/fail checks.
 """
-import json, math, sys, time
+import json, math, os, sys, time
 
 import numpy as np
 import rclpy
@@ -17,6 +17,8 @@ from nav_msgs.msg import Odometry
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from geometry_msgs.msg import PointStamped
+from sensor_msgs.msg import Image
 from std_msgs.msg import Float32, Header, String
 
 
@@ -69,7 +71,13 @@ class Operator(Node):
         if now - self.t0 < self.calib_s:  # stand still at the portal: gyro bias calibration
             self.pub_cmd.publish(Twist())
             return
-        if self.travelled >= self.outbound:
+        prog = getattr(self, "prog", (now, self.travelled))
+        if self.travelled - prog[1] > 0.5:
+            self.prog = (now, self.travelled)
+        elif not hasattr(self, "prog"):
+            self.prog = prog
+        stuck = now - self.prog[0] > 30.0  # the operator got wedged: cut the link here anyway
+        if self.travelled >= self.outbound or stuck:
             self.get_logger().warn(f"LINK LOST at {self.travelled:.1f} m (t={now:.1f})")
             self.done = True
             self.link_lost_t = now
@@ -129,6 +137,77 @@ class NavStandIn(Node):
         return NavigateToPose.Result()
 
 
+class Spoofer(Node):
+    """GNSS for the demo: real fixes near the portal (1 Hz), then a jamming/spoofing attack once the
+    robot is underground: one fix jumped 40 m sideways, then a slow walk-off (0.3 m/s) like a
+    meaconing attack. Fixes are in Ariadne's map frame (world minus the spawn offset)."""
+
+    def __init__(self, out):
+        super().__init__("e2e_spoofer", parameter_overrides=[rclpy.parameter.Parameter("use_sim_time", value=True)])
+        self.out = out
+        self.truth = None
+        self.events = []
+        self.travel = 0.0
+        self.last = None
+        self.walk_t0 = None
+        self.jumped = False
+        self.rng = np.random.default_rng(1)
+        self.create_subscription(Odometry, "/truth", self.on_truth, 10)
+        self.pub = self.create_publisher(PointStamped, "/ariadne/fix", 10)
+        self.create_timer(1.0, self.tick)
+
+    def on_truth(self, m):
+        p = m.pose.pose.position
+        xy = np.array([p.x, p.y])  # already relative to spawn = Ariadne's map frame
+        if self.last is not None:
+            self.travel += float(np.linalg.norm(xy - self.last))
+        self.last = xy
+        self.truth = xy
+
+    def tick(self):
+        if self.truth is None:
+            return
+        t = self.get_clock().now().nanoseconds * 1e-9
+        kind, fix = None, None
+        if self.travel < 4.0:
+            kind, fix = "gnss", self.truth + self.rng.normal(0, 0.4, 2)
+        elif self.travel >= 15.0 and not self.jumped:
+            self.jumped = True
+            kind, fix = "spoof_jump", self.truth + np.array([0.0, 40.0])
+        elif 8.0 <= self.travel < 30.0:
+            self.walk_t0 = self.walk_t0 or t
+            kind, fix = "spoof_walk", self.truth + np.array([0.0, 0.3 * (t - self.walk_t0)])
+        if kind:
+            m = PointStamped()
+            m.header.stamp = self.get_clock().now().to_msg()
+            m.header.frame_id = "map"
+            m.point.x, m.point.y = float(fix[0]), float(fix[1])
+            self.pub.publish(m)
+            self.events.append([round(t, 2), kind, float(fix[0]) + SPAWN_X, float(fix[1])])
+            json.dump(self.events, open(f"{self.out}/spoof_events.json", "w"))
+
+
+class FrameRecorder(Node):
+    """Saves the onboard and chase camera images (for the demo video) every 0.4 s of sim time."""
+
+    def __init__(self, out):
+        super().__init__("e2e_frames", parameter_overrides=[rclpy.parameter.Parameter("use_sim_time", value=True)])
+        self.out = out
+        self.last = {}
+        for cam in ("cam_onboard", "cam_chase"):
+            os.makedirs(f"{out}/frames/{cam}", exist_ok=True)
+            self.create_subscription(Image, f"/{cam}", lambda m, c=cam: self.on_img(c, m), 2)
+
+    def on_img(self, cam, m):
+        t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        if t - self.last.get(cam, -1.0) < 0.39:
+            return
+        self.last[cam] = t
+        from PIL import Image as PI
+        a = np.frombuffer(bytes(m.data), np.uint8).reshape(m.height, m.width, 3)
+        PI.fromarray(a).save(f"{self.out}/frames/{cam}/{t:09.2f}.jpg", quality=88)
+
+
 class Recorder(Node):
     def __init__(self, out, timeout_s):
         super().__init__("e2e_recorder", parameter_overrides=[rclpy.parameter.Parameter("use_sim_time", value=True)])
@@ -142,8 +221,14 @@ class Recorder(Node):
         self.create_subscription(Odometry, "/ariadne_odometry/odometry", lambda m: setattr(self, "est", m), 10)
         self.create_subscription(Float32, "/ariadne_odometry/position_std", lambda m: setattr(self, "std", m.data), 10)
         self.create_subscription(String, "/ariadne_return/mode", self.on_mode, 10)
+        self.health = []
+        self.create_subscription(String, "/ariadne_odometry/health", self.on_health, 10)
         self.create_timer(0.2, self.tick)
         self.wall_t0 = time.time()
+
+    def on_health(self, m):
+        t = self.get_clock().now().nanoseconds * 1e-9
+        self.health.append([round(t, 2), m.data])
 
     def on_mode(self, m):
         mode = m.data.split(":")[0]
@@ -188,6 +273,7 @@ class Recorder(Node):
             "home within 3 m (if it returned)": (not res["returned"]) or res["final_dist_to_entry_m"] <= 3.0,
         }
         json.dump(res, open(f"{self.out}/result.json", "w"), indent=1)
+        json.dump(self.health, open(f"{self.out}/health.json", "w"))
         np.savetxt(f"{self.out}/track.csv", R, delimiter=",", header="t,tx,ty,ex,ey,v,std", fmt="%.3f")
         self.get_logger().warn("RESULT " + json.dumps(res["checks"]))
         STOP["flag"] = True
@@ -199,6 +285,10 @@ def main():
     rclpy.init()
     ex = MultiThreadedExecutor(num_threads=4)
     nodes = [Operator(tunnel, outbound), NavStandIn(), Recorder(out, timeout_s)]
+    if os.environ.get("E2E_SPOOF"):
+        nodes.append(Spoofer(out))
+    if os.environ.get("E2E_FRAMES"):
+        nodes.append(FrameRecorder(out))
     for n in nodes:
         ex.add_node(n)
     while rclpy.ok() and not STOP["flag"]:

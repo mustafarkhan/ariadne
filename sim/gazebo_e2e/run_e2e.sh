@@ -14,8 +14,14 @@ pkill -f "ariadne_ros/lib/ariadne_ros" 2>/dev/null; pkill -f parameter_bridge 2>
 pkill -f "gz sim" 2>/dev/null
 sleep 1
 export PYTHONPATH=$REPO:${PYTHONPATH:-}
-python3 "$HERE/make_world.py" --seed "$SEED" --env "$ENV" --length $(python3 -c "print($OUTBOUND*1.5+20)") --out "$OUT"
-gz sim -s -r "$OUT/world.sdf" > "$OUT/gz.log" 2>&1 &
+VIDEO_ARGS=""; GZ_ARGS=""; CAM_BRIDGE=""
+if [ -n "${E2E_FRAMES:-}" ]; then
+  VIDEO_ARGS="--video"; GZ_ARGS="--headless-rendering"; export LIBGL_ALWAYS_SOFTWARE=1
+  CAM_BRIDGE="/cam_onboard@sensor_msgs/msg/Image[gz.msgs.Image /cam_chase@sensor_msgs/msg/Image[gz.msgs.Image"
+fi
+FIX_TOPIC='""'; [ -n "${E2E_SPOOF:-}" ] && FIX_TOPIC=/ariadne/fix
+python3 "$HERE/make_world.py" --seed "$SEED" --env "$ENV" --length $(python3 -c "print($OUTBOUND*1.5+20)") --out "$OUT" $VIDEO_ARGS
+gz sim -s -r $GZ_ARGS "$OUT/world.sdf" > "$OUT/gz.log" 2>&1 &
 GZ=$!
 sleep 5
 ros2 run ros_gz_bridge parameter_bridge \
@@ -23,7 +29,7 @@ ros2 run ros_gz_bridge parameter_bridge \
   /odom@nav_msgs/msg/Odometry[gz.msgs.Odometry \
   /truth@nav_msgs/msg/Odometry[gz.msgs.Odometry \
   /imu@sensor_msgs/msg/Imu[gz.msgs.IMU \
-  /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock > "$OUT/bridge.log" 2>&1 &
+  /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock $CAM_BRIDGE > "$OUT/bridge.log" 2>&1 &
 BR=$!
 cat > "$OUT/params.yaml" <<YAML
 ariadne_odometry:
@@ -34,7 +40,7 @@ ariadne_odometry:
     rgb_topic: ""
     depth_topic: ""
     thermal_topic: ""
-    fix_topic: ""
+    fix_topic: $FIX_TOPIC
     vo_checkpoint: ""
     publish_tf: false
     world_offset_x: 1.0
