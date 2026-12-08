@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -e ".[dev]"
+      - run: pytest -q tests
+      - name: ROS-free unit tests of the ROS 2 package helpers
+        run: PYTHONPATH=ros2/ariadne_ros pytest -q ros2/ariadne_ros/test
+      - name: Benchmark smoke (wheels + gyro, 2 tunnels, 40 m)
+        run: python -c "from ariadne.bench.sim import run_mission, RunConfig; r=run_mission(2000,'lit',None,rc=RunConfig(outbound_m=40)); assert r.spoof_rejected; print(r.outbound_err_m)"
+  ros2:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ariadne_ros
+        shell: bash
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends python3-pip ros-jazzy-nav2-msgs
+          pip install --break-system-packages -e .
+          source /opt/ros/jazzy/setup.bash
+          mkdir -p ws/src && cp -r ros2/ariadne_ros ws/src/
+          cd ws && colcon build --event-handlers console_direct-

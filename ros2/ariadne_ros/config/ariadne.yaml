@@ -1,0 +1,20 @@
+# Ariadne defaults. Topic names match TREC-SAR's Gazebo bridge; override per robot.
+ariadne_odometry:
+  ros__parameters:
+    wheel_odom_topic: /odom
+    imu_topic: /imu
+    rgb_topic: /camera/image
+    depth_topic: /camera/depth_image   # needs the RGB-D camera (see integrations/trec-sar)
+    thermal_topic: /thermal/image
+    fix_topic: /ariadne/fix            # surveyed markers / projected GNSS, chi-square gated
+    vo_checkpoint: ""                  # path to runs/vo.pt; empty = wheels + gyro only
+    vo_rate_hz: 5.0
+    publish_tf: true                   # map -> odom; do not run SLAM or gt_localizer as well
+ariadne_return:
+  ros__parameters:
+    heartbeat_topic: /ocu/heartbeat
+    link_margin_topic: /link/margin_db
+    min_margin_db: 3.0
+    hold_s: 30.0
+    allow_return: true
+    max_position_std_m: 2.0

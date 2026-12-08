@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ariadne-nav"
+version = "0.1.0"
+description = "GNSS-free odometry and return-to-entry for ground robots in buildings, basements and tunnels"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+vo = ["torch>=2.1"]
+bench = ["torch>=2.1", "matplotlib>=3.7"]
+dev = ["pytest>=7", "torch>=2.1", "matplotlib>=3.7"]
+
+[project.scripts]
+ariadne-bench = "ariadne.bench.run:main"
+ariadne-train = "ariadne.vo.train:main"
+
+[tool.setuptools.packages.find]
+include = ["ariadne*"]

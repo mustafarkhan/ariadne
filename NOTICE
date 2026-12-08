@@ -1,0 +1,10 @@
+Ariadne
+Copyright 2026 Mustafa R. Khan
+
+This product builds on ideas and conventions from PointNav-VO
+(https://github.com/Xiaoming-Zhao/PointNav-VO), Copyright Xiaoming Zhao et al.,
+licensed under the Apache License 2.0:
+  - frame-pair visual odometry regressing planar motion (dx, dz, dyaw)
+  - the left/right "geometric invariance" mirror loss
+  - goal-vector update from odometry (compute_goal_pos), here ariadne.se2.goal_after_motion
+No PointNav-VO source files are copied; the code here is a re-implementation.

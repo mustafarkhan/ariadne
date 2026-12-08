@@ -1,0 +1,177 @@
+diff --git a/ros2_ws/src/trecsar_bringup/launch/bringup.launch.py b/ros2_ws/src/trecsar_bringup/launch/bringup.launch.py
+index d2b6399..6dcf579 100644
+--- a/ros2_ws/src/trecsar_bringup/launch/bringup.launch.py
++++ b/ros2_ws/src/trecsar_bringup/launch/bringup.launch.py
+@@ -35,6 +35,7 @@ def _setup(context):
+             "scenario": scenario,
+             "headless": LaunchConfiguration("headless").perform(context),
+             "cameras": LaunchConfiguration("cameras").perform(context),
++            "depth": "true" if LaunchConfiguration("localization").perform(context) == "ariadne" else "false",
+         }.items(),
+     )
+     # slam_toolbox is a lifecycle node on Jazzy. Its launch file's own auto-start can race the
+@@ -60,8 +61,29 @@ def _setup(context):
+             parameters=[{"use_sim_time": True, "autostart": True, "node_names": ["slam_toolbox"]}],
+         ),
+     ]
+-    if LaunchConfiguration("localization").perform(context) == "ground_truth":
++    localization = LaunchConfiguration("localization").perform(context)
++    pose_topic = "/trecsar/ground_truth_pose"
++    if localization == "ground_truth":
+         slam = [Node(package="trecsar_mission", executable="gt_localizer", parameters=[common])]
++    elif localization == "ariadne":
++        # GNSS-free, lidar-free localisation: learned VO (RGB-D + thermal) + wheels + gyro.
++        # Ariadne publishes map -> odom itself and the robot's pose in the world frame.
++        # Only the robot-side mission manager switches to it; link_sim and sim_detector
++        # model the world and keep using the true pose.
++        slam = [
++            IncludeLaunchDescription(
++                PythonLaunchDescriptionSource(
++                    os.path.join(get_package_share_directory("ariadne_ros"), "launch", "ariadne.launch.py")
++                ),
++                launch_arguments={
++                    "vo_checkpoint": LaunchConfiguration("vo_checkpoint").perform(context),
++                    "world_offset_x": str(sx),
++                    "world_offset_y": str(sy),
++                    "use_sim_time": "true",
++                }.items(),
++            )
++        ]
++        pose_topic = "/ariadne_odometry/pose_world"
+ 
+     nav2 = IncludeLaunchDescription(
+         PythonLaunchDescriptionSource(os.path.join(bringup, "launch", "nav2.launch.py")),
+@@ -78,7 +100,7 @@ def _setup(context):
+             package="trecsar_mission",
+             executable="mission_manager",
+             output="screen",
+-            parameters=[mission_cfg, dict(common, planner=planner)],
++            parameters=[mission_cfg, dict(common, planner=planner, pose_topic=pose_topic)],
+         ),
+     ]
+     rviz = Node(
+@@ -106,8 +128,10 @@ def generate_launch_description():
+             DeclareLaunchArgument(
+                 "localization",
+                 default_value="slam",
+-                description="slam (realistic) | ground_truth (simulation shortcut: tests mission + Nav2 without SLAM drift)",
++                description="slam (realistic) | ground_truth (simulation shortcut: tests mission + Nav2 without SLAM drift)"
++                " | ariadne (GNSS-free learned VO + wheels + gyro; needs the ariadne_ros package)",
+             ),
++            DeclareLaunchArgument("vo_checkpoint", default_value="", description="Ariadne VO weights (.pt)"),
+             DeclareLaunchArgument("headless", default_value="false", description="Gazebo server only (no GUI)"),
+             DeclareLaunchArgument("cameras", default_value="true", description="simulate RGB + thermal cameras"),
+             OpaqueFunction(function=_setup),
+diff --git a/ros2_ws/src/trecsar_description/urdf/trecsar.urdf.xacro b/ros2_ws/src/trecsar_description/urdf/trecsar.urdf.xacro
+index 88ed6a1..58473ad 100644
+--- a/ros2_ws/src/trecsar_description/urdf/trecsar.urdf.xacro
++++ b/ros2_ws/src/trecsar_description/urdf/trecsar.urdf.xacro
+@@ -10,6 +10,7 @@
+ -->
+ <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="trecsar">
+   <xacro:arg name="cameras" default="true"/>  <!-- false: lidar only (faster headless sim / CI) -->
++  <xacro:arg name="depth" default="false"/>  <!-- true: the mast camera is RGB-D (/camera/image + /camera/depth_image) for Ariadne -->
+   <xacro:property name="L" value="0.84"/>
+   <xacro:property name="W" value="0.42"/>
+   <xacro:property name="H" value="0.20"/>
+@@ -136,12 +137,23 @@
+ 
+   <xacro:if value="$(arg cameras)">
+   <gazebo reference="camera_link">
++    <xacro:unless value="$(arg depth)">
+     <sensor name="rgb_camera" type="camera">
+       <gz_frame_id>camera_optical</gz_frame_id>
+       <update_rate>10</update_rate><topic>/camera/image</topic>
+       <camera><horizontal_fov>1.2</horizontal_fov><image><width>640</width><height>480</height></image>
+         <clip><near>0.1</near><far>120</far></clip></camera>
+     </sensor>
++    </xacro:unless>
++    <xacro:if value="$(arg depth)">
++    <!-- RGB-D: Gazebo publishes /camera/image and /camera/depth_image (32FC1, metres) -->
++    <sensor name="rgbd_camera" type="rgbd_camera">
++      <gz_frame_id>camera_optical</gz_frame_id>
++      <update_rate>10</update_rate><topic>/camera</topic>
++      <camera><horizontal_fov>1.2</horizontal_fov><image><width>640</width><height>480</height></image>
++        <clip><near>0.1</near><far>20</far></clip></camera>
++    </sensor>
++    </xacro:if>
+   </gazebo>
+ 
+   <gazebo reference="thermal_link">
+diff --git a/ros2_ws/src/trecsar_gazebo/config/bridge.yaml b/ros2_ws/src/trecsar_gazebo/config/bridge.yaml
+index 9a0c7bf..7fb2c2c 100644
+--- a/ros2_ws/src/trecsar_gazebo/config/bridge.yaml
++++ b/ros2_ws/src/trecsar_gazebo/config/bridge.yaml
+@@ -39,6 +39,11 @@
+   ros_type_name: sensor_msgs/msg/Image
+   gz_type_name: gz.msgs.Image
+   direction: GZ_TO_ROS
++- ros_topic_name: /camera/depth_image  # only published with depth:=true (Ariadne)
++  gz_topic_name: /camera/depth_image
++  ros_type_name: sensor_msgs/msg/Image
++  gz_type_name: gz.msgs.Image
++  direction: GZ_TO_ROS
+ - ros_topic_name: /thermal/image
+   gz_topic_name: /thermal/image
+   ros_type_name: sensor_msgs/msg/Image
+diff --git a/ros2_ws/src/trecsar_gazebo/launch/sim.launch.py b/ros2_ws/src/trecsar_gazebo/launch/sim.launch.py
+index b15899c..24ca948 100644
+--- a/ros2_ws/src/trecsar_gazebo/launch/sim.launch.py
++++ b/ros2_ws/src/trecsar_gazebo/launch/sim.launch.py
+@@ -30,6 +30,7 @@ def _setup(context):
+     x, y, yaw = SPAWN[scenario]
+     headless = LaunchConfiguration("headless").perform(context).lower() == "true"
+     cameras = LaunchConfiguration("cameras").perform(context)
++    depth = LaunchConfiguration("depth").perform(context)
+ 
+     # bridge config needs the world name for the joint_state topic
+     with open(os.path.join(gz_share, "config", "bridge.yaml")) as f:
+@@ -39,7 +40,7 @@ def _setup(context):
+         f.write(bridge_cfg)
+ 
+     robot_description = ParameterValue(
+-        Command(["xacro ", os.path.join(desc_share, "urdf", "trecsar.urdf.xacro"), f" cameras:={cameras}"]),
++        Command(["xacro ", os.path.join(desc_share, "urdf", "trecsar.urdf.xacro"), f" cameras:={cameras}", f" depth:={depth}"]),
+         value_type=str,
+     )
+ 
+@@ -90,6 +91,7 @@ def generate_launch_description():
+         [
+             DeclareLaunchArgument("headless", default_value="false", description="server only, no GUI"),
+             DeclareLaunchArgument("cameras", default_value="true", description="simulate RGB + thermal cameras"),
++            DeclareLaunchArgument("depth", default_value="false", description="RGB-D mast camera (for Ariadne)"),
+             DeclareLaunchArgument(
+                 "scenario", default_value="forest_winter", description="forest_winter | tunnel | hazmat_industrial"
+             ),
+diff --git a/ros2_ws/src/trecsar_mission/trecsar_mission/mission_manager.py b/ros2_ws/src/trecsar_mission/trecsar_mission/mission_manager.py
+index b0873c4..8e68c5a 100644
+--- a/ros2_ws/src/trecsar_mission/trecsar_mission/mission_manager.py
++++ b/ros2_ws/src/trecsar_mission/trecsar_mission/mission_manager.py
+@@ -1,7 +1,9 @@
+ """TREC-SAR mission manager: wraps trecsar_core.MissionCore for a live robot.
+ 
+ Inputs
+-  /trecsar/ground_truth_pose  geometry_msgs/PoseStamped  robot pose, world frame (sim shortcut)
++  pose_topic                 geometry_msgs/PoseStamped  robot pose, world frame. Default
++                             /trecsar/ground_truth_pose (sim shortcut); with localization:=ariadne
++                             it is Ariadne's GNSS-free estimate, /ariadne_odometry/pose_world
+   /link/margin_db            std_msgs/Float32           radio link margin to the network
+   /link/report_margin_db     std_msgs/Float32           narrowband report link margin (only with report_radio)
+   /trecsar/detection          geometry_msgs/PointStamped person detected (world frame)
+@@ -42,6 +44,7 @@ class MissionManager(Node):
+         self.declare_parameter("tick_hz", 1.0)
+         self.declare_parameter("segment_m", 60.0)  # route handed to Nav2 in segments of this length
+         self.declare_parameter("report_radio", "")  # e.g. eu868_500mw
++        self.declare_parameter("pose_topic", "/trecsar/ground_truth_pose")  # robot's own pose estimate
+         scenario = self.get_parameter("scenario").value
+         self.world = get_world(scenario, self.get_parameter("report_radio").value)
+         self.report_margin = None
+@@ -71,7 +74,7 @@ class MissionManager(Node):
+         self.pub_belief = self.create_publisher(OccupancyGrid, "/trecsar/belief", 1)
+         self.pub_cov = self.create_publisher(OccupancyGrid, "/trecsar/coverage", 1)
+ 
+-        self.create_subscription(PoseStamped, "/trecsar/ground_truth_pose", self.on_pose, 10)
++        self.create_subscription(PoseStamped, self.get_parameter("pose_topic").value, self.on_pose, 10)
+         self.create_subscription(Float32, "/link/margin_db", self.on_link, 10)
+         self.create_subscription(Float32, "/link/report_margin_db", self.on_report_link, 10)
+         self.create_subscription(PointStamped, "/trecsar/detection", self.on_detection, 10)
