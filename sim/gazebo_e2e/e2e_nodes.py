@@ -22,7 +22,8 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import Float32, Header, String
 
 
-SPAWN_X = 1.0  # OdometryPublisher reports the pose relative to where the model was spawned
+SPAWN_X = 1.0  # robot spawn x in the world. /truth (OdometryPublisher, odom_frame=world) is already in the
+# world frame; Ariadne's map frame starts at the spawn, so map = world - SPAWN_X.
 STOP = {"flag": False}
 
 
@@ -53,7 +54,7 @@ class Operator(Node):
 
     def on_truth(self, m):
         p = m.pose.pose
-        xy = np.array([p.position.x + SPAWN_X, p.position.y])
+        xy = np.array([p.position.x, p.position.y])  # world frame
         if self.last_xy is not None:
             self.travelled += float(np.linalg.norm(xy - self.last_xy))
         self.last_xy = xy
@@ -93,11 +94,44 @@ class Operator(Node):
         self.pub_cmd.publish(t)
 
 
+def gap_drive(ranges, angles, b):
+    """Scan-based local planner (follow-the-gap): head for the free direction nearest the goal
+    bearing b, keep off the walls, slow down near obstacles, back off when nose-to-wall.
+    Returns (v, w). Stands in for Nav2's local controller and costmap."""
+    r = np.where(np.isfinite(ranges), ranges, 12.0)
+    a = angles
+    x, y = r * np.cos(a), r * np.sin(a)
+    # footprint check: anything inside the robot's swept corridor (half width 0.42 m) just ahead
+    corridor = (np.abs(y) < 0.42) & (x > 0)
+    front = x[corridor].min() if corridor.any() else 12.0
+    if front < 0.55:  # nose to the wall: back off and turn towards the more open side
+        left_open = r[(a > 0.3) & (a < 1.6)].mean() > r[(a < -0.3) & (a > -1.6)].mean()
+        return -0.15, 0.5 if left_open else -0.5
+    if abs(b) > 1.2:
+        return 0.0, 0.7 if b > 0 else -0.7
+    cand = np.linspace(-1.2, 1.2, 25)
+    clear = np.array([r[np.abs(a - th) < 0.22].min() for th in cand])
+    ok = clear > 1.3
+    if not ok.any():
+        th = cand[int(np.argmax(clear))]
+    else:
+        th = cand[ok][int(np.argmin(np.abs(cand[ok] - b) - 0.02 * np.minimum(clear[ok], 6)))]
+    left = r[(a > 0.6) & (a < 2.0)].min()
+    right = r[(a < -0.6) & (a > -2.0)].min()
+    w = 1.8 * th + float(np.clip(0.25 * (1.0 / max(right, 0.2) - 1.0 / max(left, 0.2)), -0.5, 0.5))
+    v = 0.5 * float(np.clip((front - 0.55) / 1.2, 0.0, 1.0)) * max(0.0, math.cos(th))
+    return v, float(np.clip(w, -0.8, 0.8))
+
+
 class NavStandIn(Node):
     def __init__(self):
         super().__init__("e2e_nav", parameter_overrides=[rclpy.parameter.Parameter("use_sim_time", value=True)])
         self.pose = None
+        self.scan = None
         self.create_subscription(Odometry, "/ariadne_odometry/odometry", self.on_odom, 10)
+        from sensor_msgs.msg import LaserScan
+        from rclpy.qos import qos_profile_sensor_data
+        self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
         self.pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.active = None
         ActionServer(self, NavigateToPose, "navigate_to_pose", self.execute,
@@ -106,6 +140,11 @@ class NavStandIn(Node):
     def on_odom(self, m):
         p = m.pose.pose
         self.pose = np.array([p.position.x, p.position.y, yaw_of(p.orientation)])
+
+    def on_scan(self, m):
+        r = np.asarray(m.ranges, float)
+        r[(r < m.range_min) | (r > m.range_max)] = np.inf
+        self.scan = (r, m.angle_min + m.angle_increment * np.arange(len(r)))
 
     def on_goal(self, g):
         return GoalResponse.ACCEPT
@@ -124,13 +163,16 @@ class NavStandIn(Node):
                 return NavigateToPose.Result()
             if self.pose is not None:
                 d = goal - self.pose[:2]
-                if np.linalg.norm(d) < 0.5:
+                if np.linalg.norm(d) < 0.7:
                     break
                 b = math.atan2(d[1], d[0]) - self.pose[2]
                 b = math.atan2(math.sin(b), math.cos(b))
                 t = Twist()
-                t.angular.z = float(np.clip(1.5 * b, -0.6, 0.6))
-                t.linear.x = 0.0 if abs(b) > 1.2 else 0.5 * math.cos(b)
+                if self.scan is not None:
+                    t.linear.x, t.angular.z = gap_drive(self.scan[0], self.scan[1], b)
+                else:
+                    t.angular.z = float(np.clip(1.5 * b, -0.6, 0.6))
+                    t.linear.x = 0.0 if abs(b) > 1.2 else 0.5 * math.cos(b)
                 self.pub.publish(t)
             time.sleep(0.05)
         gh.succeed()
@@ -158,7 +200,7 @@ class Spoofer(Node):
 
     def on_truth(self, m):
         p = m.pose.pose.position
-        xy = np.array([p.x, p.y])  # already relative to spawn = Ariadne's map frame
+        xy = np.array([p.x - SPAWN_X, p.y])  # world -> Ariadne's map frame
         if self.last is not None:
             self.travel += float(np.linalg.norm(xy - self.last))
         self.last = xy
@@ -188,19 +230,20 @@ class Spoofer(Node):
 
 
 class FrameRecorder(Node):
-    """Saves the onboard and chase camera images (for the demo video) every 0.4 s of sim time."""
+    """Saves the camera images (for the demo video) every E2E_FRAME_DT s of sim time (default 0.4)."""
 
     def __init__(self, out):
         super().__init__("e2e_frames", parameter_overrides=[rclpy.parameter.Parameter("use_sim_time", value=True)])
         self.out = out
         self.last = {}
-        for cam in ("cam_onboard", "cam_chase"):
+        self.dt = float(os.environ.get("E2E_FRAME_DT", "0.4"))
+        for cam in ("cam_onboard", "cam_chase", "cam_hero"):
             os.makedirs(f"{out}/frames/{cam}", exist_ok=True)
             self.create_subscription(Image, f"/{cam}", lambda m, c=cam: self.on_img(c, m), 2)
 
     def on_img(self, cam, m):
         t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
-        if t - self.last.get(cam, -1.0) < 0.39:
+        if t - self.last.get(cam, -1.0) < self.dt * 0.97:
             return
         self.last[cam] = t
         from PIL import Image as PI
@@ -243,7 +286,7 @@ class Recorder(Node):
             return
         t = self.get_clock().now().nanoseconds * 1e-9
         tp, ep = self.truth.pose.pose, self.est.pose.pose
-        self.rows.append([round(t, 2), tp.position.x + SPAWN_X, tp.position.y, ep.position.x + SPAWN_X, ep.position.y,
+        self.rows.append([round(t, 2), tp.position.x, tp.position.y, ep.position.x + SPAWN_X, ep.position.y,
                           self.truth.twist.twist.linear.x, self.std, self.mode])
         if self.mode in ("hold_safe", "HOLD_SAFE") or time.time() - self.wall_t0 > self.timeout_s:
             self.finish()

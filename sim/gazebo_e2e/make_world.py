@@ -10,13 +10,18 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from ariadne.bench.environments import ENVIRONMENTS  # noqa: E402
 from ariadne.render.world import make_tunnel  # noqa: E402
+sys.path.insert(0, os.path.dirname(__file__))
+from textures import make_textures, pbr  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--seed", type=int, default=7)
 ap.add_argument("--env", default="service_tunnel")
 ap.add_argument("--length", type=float, default=70.0)
 ap.add_argument("--out", default="/tmp/e2e")
-ap.add_argument("--video", action="store_true", help="materials, lights, props and two cameras for the demo video")
+ap.add_argument("--lidar", action="store_true", help="2-D laser scanner on the robot (/scan)")
+ap.add_argument("--video", action="store_true", help="materials, lights, props and cameras for the demo video")
+ap.add_argument("--hd", action="store_true", help="with --video: PBR concrete textures, 1280x720 cameras, hero camera")
+ap.add_argument("--cam-hz", type=float, default=5.0, help="camera update rate")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 
@@ -43,6 +48,16 @@ wall_rgb, floor_rgb, ambient, light_step = LOOK.get(a.env, LOOK["service_tunnel"
 mat = lambda rgb: (f"<material><ambient>{rgb[0]} {rgb[1]} {rgb[2]} 1</ambient><diffuse>{rgb[0]} {rgb[1]} {rgb[2]} 1</diffuse>"  # noqa: E731
                    "<specular>0.05 0.05 0.05 1</specular></material>") if a.video else ""
 rng = np.random.default_rng(a.seed)
+TEX = None
+if a.video and a.hd:
+    TEX = make_textures(os.path.join(os.path.abspath(a.out), "tex"), a.seed, wall_rgb, floor_rgb,
+                        wet=a.env in ("flooded_metro", "sewer_pipe"), soot=0.5 if a.env == "road_tunnel_fire" else 0.0)
+PIECE = 2.5
+def tiled(L, size_yz, tex, along="x"):
+    """Visual elements splitting a long box into ~PIECE m pieces so the texture is not stretched."""
+    k = max(1, int(round(L / PIECE))); pl = L / k
+    return "".join(f"""<visual name="t{j}"><pose>{-L/2 + pl*(j+0.5):.3f} 0 0 0 0 0</pose><geometry><box><size>{pl+0.002:.3f} {size_yz[0]:.3f} {size_yz[1]:.3f}</size></box></geometry>{pbr(tex)}</visual>"""
+                   for j in range(k))
 boxes = []
 for i, (x1, y1, x2, y2) in enumerate(walls):
     L = math.hypot(x2 - x1, y2 - y1) + 0.25
@@ -52,7 +67,7 @@ for i, (x1, y1, x2, y2) in enumerate(walls):
     boxes.append(f"""
     <model name="wall_{i}"><static>true</static><pose>{(x1+x2)/2:.3f} {(y1+y2)/2:.3f} 1.25 0 0 {yaw:.4f}</pose>
       <link name="l"><collision name="c"><geometry><box><size>{L:.3f} 0.25 2.5</size></box></geometry></collision>
-      <visual name="v"><geometry><box><size>{L:.3f} 0.25 2.5</size></box></geometry>{mat(shade)}</visual></link></model>""")
+      {tiled(L, (0.25, 2.5), TEX["wall"]) if TEX else f'<visual name="v"><geometry><box><size>{L:.3f} 0.25 2.5</size></box></geometry>{mat(shade)}</visual>'}</link></model>""")
 
 props = []
 if a.video:
@@ -70,7 +85,10 @@ if a.video:
         (x1, y1), (x2, y2) = cl[i], cl[i + 1]
         L = math.hypot(x2 - x1, y2 - y1) + 0.3
         props.append(f"""<model name="roof_{i}"><static>true</static><pose>{(x1+x2)/2:.3f} {(y1+y2)/2:.3f} 2.55 0 0 {math.atan2(y2-y1, x2-x1):.4f}</pose>
-          <link name="l"><visual name="v"><geometry><box><size>{L:.2f} {w.width + 0.8:.2f} 0.1</size></box></geometry>{mat([c * 0.7 for c in wall_rgb])}</visual></link></model>""")
+          <link name="l">{tiled(L, (w.width + 0.8, 0.1), TEX["ceil"]) if TEX else f'<visual name="v"><geometry><box><size>{L:.2f} {w.width + 0.8:.2f} 0.1</size></box></geometry>{mat([c * 0.7 for c in wall_rgb])}</visual>'}</link></model>""")
+        if TEX:  # textured floor strip (the ground plane stays for collision)
+            props.append(f"""<model name="floor_{i}"><static>true</static><pose>{(x1+x2)/2:.3f} {(y1+y2)/2:.3f} 0.001 0 0 {math.atan2(y2-y1, x2-x1):.4f}</pose>
+          <link name="l">{tiled(L, (w.width + 0.8, 0.002), TEX["floor"])}</link></model>""")
     total = s_acc[-1]
     if light_step:
         for k, sm in enumerate(np.arange(2, total, light_step)):
@@ -84,7 +102,7 @@ if a.video:
             (px, py), hd = at(sm, side * (half - 0.25 - sz[1] / 2))
             col = [0.35, 0.33, 0.3] if a.env != "reactor_building" else [0.55, 0.5, 0.35]
             props.append(f"""<model name="debris_{k}"><static>true</static><pose>{px:.2f} {py:.2f} {sz[2]/2:.2f} 0 0 {hd + rng.uniform(-0.6, 0.6):.2f}</pose>
-              <link name="l"><visual name="v"><geometry><box><size>{sz[0]:.2f} {sz[1]:.2f} {sz[2]:.2f}</size></box></geometry>{mat(col)}</visual></link></model>""")
+              <link name="l"><visual name="v"><geometry><box><size>{sz[0]:.2f} {sz[1]:.2f} {sz[2]:.2f}</size></box></geometry>{pbr(TEX["wall"], 0.95, 0.0, [c / max(wall_rgb) * 0.8 for c in col]) if TEX else mat(col)}</visual></link></model>""")
     if a.env == "reactor_building":  # cable trays and pipes on the walls
         for k, sm in enumerate(np.arange(0, total, 3.0)):
             (px, py), hd = at(sm + 1.5, half - 0.2)
@@ -102,15 +120,7 @@ robot = """
     <model name="ugv"><pose>1.0 0 0.12 0 0 0</pose>
       <link name="base_link"><inertial><mass>40</mass><inertia><ixx>1.5</ixx><iyy>2.0</iyy><izz>2.5</izz></inertia></inertial>
         <collision name="c"><geometry><box><size>0.7 0.5 0.2</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.7 0.5 0.2</size></box></geometry>
-          <material><ambient>0.2 0.3 0.15 1</ambient><diffuse>0.25 0.35 0.18 1</diffuse></material></visual>
-        <visual name="track_l"><pose>0 0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>
-          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>
-        <visual name="track_r"><pose>0 -0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>
-          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>
-        <visual name="mast"><pose>0.15 0 0.3 0 0 0</pose><geometry><cylinder><radius>0.03</radius><length>0.4</length></cylinder></geometry></visual>
-        <visual name="head"><pose>0.2 0 0.5 0 0 0</pose><geometry><box><size>0.12 0.25 0.1</size></box></geometry>
-          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
+ROBOT_VISUALS
         VIDEO_EXTRAS
         <sensor name="imu" type="imu"><always_on>1</always_on><update_rate>50</update_rate><topic>imu</topic>
           <imu><angular_velocity><z><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev>
@@ -140,18 +150,68 @@ robot = """
     </model>"""
 # note: wheel_radius 0.102 vs true 0.100 = 2 % scale error, like worn tracks
 
+def _m(rgb, rough=0.6, metal=0.1, emissive=None):
+    e = f"<emissive>{emissive[0]} {emissive[1]} {emissive[2]} 1</emissive>" if emissive else ""
+    return (f"<material><ambient>{rgb[0]} {rgb[1]} {rgb[2]} 1</ambient><diffuse>{rgb[0]} {rgb[1]} {rgb[2]} 1</diffuse>"
+            f"<specular>0.3 0.3 0.3 1</specular>{e}<pbr><metal><roughness>{rough}</roughness><metalness>{metal}</metalness></metal></pbr></material>")
+def _v(name, pose, geom, m):
+    return f'<visual name="{name}"><pose>{pose}</pose><geometry>{geom}</geometry>{m}</visual>'
+OLIVE, DARK, STEEL, RUBBER = (0.27, 0.31, 0.2), (0.08, 0.08, 0.09), (0.45, 0.46, 0.48), (0.04, 0.04, 0.04)
+parts = [
+    _v("hull", "0 0 0.02 0 0 0", "<box><size>0.72 0.44 0.18</size></box>", _m(OLIVE, 0.55, 0.2)),
+    _v("glacis", "0.36 0 0.03 0 0.6 0", "<box><size>0.12 0.44 0.12</size></box>", _m(OLIVE, 0.55, 0.2)),
+    _v("deck", "-0.05 0 0.125 0 0 0", "<box><size>0.5 0.36 0.03</size></box>", _m(DARK, 0.4, 0.5)),
+    _v("payload", "-0.12 0 0.18 0 0 0", "<box><size>0.26 0.3 0.09</size></box>", _m((0.2, 0.22, 0.17), 0.6, 0.2)),
+    _v("mast", "0.12 0 0.3 0 0 0", "<cylinder><radius>0.025</radius><length>0.32</length></cylinder>", _m(STEEL, 0.3, 0.8)),
+    _v("lidar_base", "0.12 0 0.46 0 0 0", "<cylinder><radius>0.055</radius><length>0.03</length></cylinder>", _m(DARK, 0.3, 0.6)),
+    _v("lidar_ring", "0.12 0 0.485 0 0 0", "<cylinder><radius>0.052</radius><length>0.02</length></cylinder>", _m((0.1, 0.12, 0.14), 0.1, 0.2, emissive=(0.0, 0.25, 0.35))),
+    _v("lidar_cap", "0.12 0 0.505 0 0 0", "<cylinder><radius>0.055</radius><length>0.02</length></cylinder>", _m(DARK, 0.3, 0.6)),
+    _v("stereo", "0.3 0 0.16 0 0 0", "<box><size>0.05 0.22 0.05</size></box>", _m(DARK, 0.3, 0.4)),
+    _v("lens_l", "0.326 0.07 0.16 0 1.5708 0", "<cylinder><radius>0.014</radius><length>0.01</length></cylinder>", _m((0.02, 0.03, 0.05), 0.05, 0.9)),
+    _v("lens_r", "0.326 -0.07 0.16 0 1.5708 0", "<cylinder><radius>0.014</radius><length>0.01</length></cylinder>", _m((0.02, 0.03, 0.05), 0.05, 0.9)),
+    _v("thermal", "0.32 0 0.2 0 0 0", "<box><size>0.04 0.06 0.04</size></box>", _m((0.15, 0.12, 0.05), 0.4, 0.4)),
+    _v("lamp_l", "0.37 0.17 0.06 0 1.5708 0", "<cylinder><radius>0.03</radius><length>0.02</length></cylinder>", _m((0.9, 0.9, 0.8), 0.1, 0.0, emissive=(1, 1, 0.9))),
+    _v("lamp_r", "0.37 -0.17 0.06 0 1.5708 0", "<cylinder><radius>0.03</radius><length>0.02</length></cylinder>", _m((0.9, 0.9, 0.8), 0.1, 0.0, emissive=(1, 1, 0.9))),
+    _v("beacon", "-0.25 0.12 0.2 0 0 0", "<cylinder><radius>0.025</radius><length>0.05</length></cylinder>", _m((1, 0.55, 0.05), 0.2, 0.0, emissive=(1, 0.5, 0.0))),
+    _v("antenna", "-0.28 -0.14 0.35 0 0 0", "<cylinder><radius>0.006</radius><length>0.42</length></cylinder>", _m(DARK, 0.5, 0.2)),
+]
+for side, y in (("l", 0.29), ("r", -0.29)):
+    parts.append(_v(f"track_{side}", f"0 {y} -0.02 0 0 0", "<box><size>0.66 0.13 0.2</size></box>", _m(RUBBER, 0.95, 0.0)))
+    for j, x in enumerate((-0.33, 0.33)):
+        parts.append(_v(f"sprocket_{side}{j}", f"{x} {y} -0.02 1.5708 0 0", "<cylinder><radius>0.1</radius><length>0.13</length></cylinder>", _m(RUBBER, 0.95, 0.0)))
+        parts.append(_v(f"hub_{side}{j}", f"{x} {y + (0.066 if y > 0 else -0.066)} -0.02 1.5708 0 0", "<cylinder><radius>0.05</radius><length>0.01</length></cylinder>", _m(STEEL, 0.3, 0.8)))
+    for j in range(11):  # tread grousers along the top and outside
+        parts.append(_v(f"grouser_{side}{j}", f"{-0.3 + j * 0.06:.2f} {y} 0.085 0 0 0", "<box><size>0.02 0.135 0.012</size></box>", _m((0.07, 0.07, 0.07), 0.9, 0.0)))
+    parts.append(_v(f"skirt_{side}", f"0 {y + (0.075 if y > 0 else -0.075)} 0.05 0 0 0", "<box><size>0.6 0.008 0.09</size></box>", _m(OLIVE, 0.55, 0.2)))
+HD_ROBOT = "\n        ".join(parts)
+SIMPLE_ROBOT = '        <visual name="v"><geometry><box><size>0.7 0.5 0.2</size></box></geometry>\n          <material><ambient>0.2 0.3 0.15 1</ambient><diffuse>0.25 0.35 0.18 1</diffuse></material></visual>\n        <visual name="track_l"><pose>0 0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>\n          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>\n        <visual name="track_r"><pose>0 -0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>\n          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>\n        <visual name="mast"><pose>0.15 0 0.3 0 0 0</pose><geometry><cylinder><radius>0.03</radius><length>0.4</length></cylinder></geometry></visual>\n        <visual name="head"><pose>0.2 0 0.5 0 0 0</pose><geometry><box><size>0.12 0.25 0.1</size></box></geometry>\n          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>\n'
+
+W_, H_ = (1280, 720) if a.hd else (640, 360)
+def _cam(name, pose, fov):
+    return (f'<sensor name="{name}" type="camera"><pose>{pose}</pose><always_on>1</always_on><update_rate>{a.cam_hz}</update_rate><topic>{name}</topic>'
+            f'<camera><horizontal_fov>{fov}</horizontal_fov><image><width>{W_}</width><height>{H_}</height></image><clip><near>0.05</near><far>60</far></clip></camera></sensor>')
+CAMS = _cam("cam_onboard", "0.36 0 0.24 0 0.04 0", 1.3) + _cam("cam_chase", "-1.9 0.35 1.15 0 0.3 -0.12", 1.25)
+if a.hd:  # low front three-quarter hero shot looking back at the robot
+    CAMS += _cam("cam_hero", "1.6 0.75 0.45 0 0.08 -2.72", 1.0)
+
 extras = ""
 if a.video:
     extras = """<light type="spot" name="headlight"><pose>0.35 0 0.45 0 0.15 0</pose><diffuse>1 1 0.95 1</diffuse><specular>0.2 0.2 0.2 1</specular>
           <attenuation><range>25</range><constant>0.2</constant><linear>0.04</linear><quadratic>0.004</quadratic></attenuation>
           <direction>1 0 -0.12</direction><spot><inner_angle>0.5</inner_angle><outer_angle>1.1</outer_angle><falloff>1</falloff></spot><cast_shadows>false</cast_shadows></light>
         <light type="point" name="worklight"><pose>-0.8 0 1.2 0 0 0</pose><diffuse>0.6 0.6 0.6 1</diffuse><attenuation><range>4</range><constant>0.5</constant><linear>0.3</linear><quadratic>0.1</quadratic></attenuation><cast_shadows>false</cast_shadows></light>
-        <sensor name="cam_onboard" type="camera"><pose>0.26 0 0.5 0 0.05 0</pose><always_on>1</always_on><update_rate>5</update_rate><topic>cam_onboard</topic>
-          <camera><horizontal_fov>1.3</horizontal_fov><image><width>640</width><height>360</height></image><clip><near>0.1</near><far>60</far></clip></camera></sensor>
-        <sensor name="cam_chase" type="camera"><pose>-1.7 0 1.25 0 0.3 0</pose><always_on>1</always_on><update_rate>5</update_rate><topic>cam_chase</topic>
-          <camera><horizontal_fov>1.4</horizontal_fov><image><width>640</width><height>360</height></image><clip><near>0.1</near><far>60</far></clip></camera></sensor>"""
-robot = robot.replace("VIDEO_EXTRAS", extras)
+        CAMERAS"""
+    extras = extras.replace("CAMERAS", CAMS)
+if a.lidar:
+    extras += """<sensor name="lidar" type="gpu_lidar"><pose>0.12 0 0.49 0 0 0</pose><topic>scan</topic><update_rate>10</update_rate>
+          <always_on>1</always_on><lidar><scan><horizontal><samples>360</samples><resolution>1</resolution>
+          <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>
+          <range><min>0.3</min><max>12</max><resolution>0.01</resolution></range>
+          <noise type="gaussian"><mean>0</mean><stddev>0.01</stddev></noise></lidar></sensor>"""
+robot = robot.replace("VIDEO_EXTRAS", extras).replace("ROBOT_VISUALS", HD_ROBOT if (a.video and a.hd) else SIMPLE_ROBOT)
 scene = ""
+if a.lidar and not a.video:
+    scene = """<plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>"""
 if a.video:
     scene = f"""<scene><ambient>{ambient} {ambient} {ambient} 1</ambient><background>0 0 0 1</background><shadows>false</shadows><grid>false</grid></scene>
   <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>"""

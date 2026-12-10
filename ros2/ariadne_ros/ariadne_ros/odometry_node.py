@@ -31,12 +31,13 @@ from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, Imu
+from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import Float32, String
 from tf2_ros import TransformBroadcaster
 
 from ariadne.fusion import FusionConfig, PlanarEKF
 from ariadne.plausibility import SkyGate
+from ariadne.stall import StallDetector
 
 from .image_utils import image_to_array, to_vo_input
 
@@ -71,6 +72,7 @@ class AriadneOdometry(Node):
         p("standstill_rate", 0.01)
         p("thermal_min_k", 253.0)
         p("thermal_max_k", 333.0)
+        p("scan_topic", "")  # optional 2-D range scan: enables wheel-spin / stall detection
         g = lambda n: self.get_parameter(n).value  # noqa: E731
 
         self.ekf = PlanarEKF(FusionConfig())
@@ -100,6 +102,9 @@ class AriadneOdometry(Node):
 
         self.create_subscription(Odometry, g("wheel_odom_topic"), self.on_wheel, 20)
         self.create_subscription(Imu, g("imu_topic"), self.on_imu, qos_profile_sensor_data)
+        self.stall = StallDetector()
+        if g("scan_topic"):
+            self.create_subscription(LaserScan, g("scan_topic"), self.on_scan, qos_profile_sensor_data)
         for kind in ("rgb", "depth", "thermal"):
             topic = g(f"{kind}_topic")
             if topic:
@@ -129,7 +134,16 @@ class AriadneOdometry(Node):
             dt = t - self.last_imu_t
             if 0 < dt < 0.5:
                 dist = self.wheel_v * dt
-                self.ekf.predict(dist, w, dt)
+                self.stall.add_wheel(dist)
+                if self.stall.stalled:
+                    # wheels are spinning without moving the robot: do not integrate them,
+                    # but admit that some motion may be hidden (10 % of the claimed distance)
+                    self.ekf.predict(0.0, w, dt)
+                    self.ekf.P[0, 0] += (0.1 * dist) ** 2
+                    self.ekf.P[1, 1] += (0.1 * dist) ** 2
+                    dist = 0.0
+                else:
+                    self.ekf.predict(dist, w, dt)
                 self.vo_acc += (w * dt, dist)
                 still = abs(self.wheel_v) < self.get_parameter("standstill_speed").value and abs(w) < \
                     self.get_parameter("standstill_rate").value
@@ -137,6 +151,18 @@ class AriadneOdometry(Node):
                 if self.still_since is not None and t - self.still_since > 1.0:
                     self.ekf.update_standstill(w, dt)
         self.last_imu_t = t
+
+    def on_scan(self, msg: LaserScan):
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        r = np.asarray(msg.ranges, float)
+        a = msg.angle_min + msg.angle_increment * np.arange(len(r))
+        r[(r < msg.range_min) | (r > msg.range_max)] = np.inf
+        was = self.stall.stalled
+        now = self.stall.update_scan(t, r, a)
+        if now and not was:
+            self.get_logger().warn("wheel spin / stall detected: ignoring wheel odometry until the robot moves again")
+        elif was and not now:
+            self.get_logger().info("stall cleared")
 
     def on_image(self, kind: str, msg: Image):
         try:
@@ -222,6 +248,8 @@ class AriadneOdometry(Node):
             "position_std_m": round(self.ekf.position_std, 3),
             "distance_m": round(self.ekf.distance, 1),
             "rejected_fixes": self.rejected,
+            "stalled": self.stall.stalled,
+            "stall_events": self.stall.events,
             "gyro_bias_rad_s": round(float(self.ekf.x[3]), 5),
         })))
 

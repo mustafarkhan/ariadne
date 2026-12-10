@@ -156,3 +156,58 @@ def test_wheel_scale_state_keeps_filter_consistent():
         ekf.predict(0.2 * 1.04, 0.0, 0.2)  # wheels over-report by 4 %, robot drives 100 m straight
     err = abs(ekf.pose[0] - 100.0)
     assert err < 3 * ekf.position_std
+
+
+def _scan(front):
+    import numpy as np
+
+    a = np.linspace(-np.pi, np.pi, 181)
+    r = np.full_like(a, 3.0)
+    r[np.abs(a) < 0.5] = front
+    return r, a
+
+
+def test_stall_detected_when_wedged():
+    from ariadne.stall import StallDetector
+
+    d = StallDetector()
+    t = 0.0
+    for _ in range(20):  # wheels claim 0.06 m per 0.1 s, wall stays 0.3 m ahead
+        d.add_wheel(0.06)
+        t += 0.1
+        d.update_scan(t, *_scan(0.3))
+    assert d.stalled
+
+
+def test_no_stall_when_really_approaching_or_in_open_corridor():
+    from ariadne.stall import StallDetector
+
+    d = StallDetector()
+    t, front = 0.0, 1.4
+    for _ in range(15):
+        d.add_wheel(0.05)
+        front -= 0.05
+        t += 0.1
+        d.update_scan(t, *_scan(front))
+    assert not d.stalled
+    d2 = StallDetector()  # nothing close ahead: no decision, never a stall
+    for k in range(20):
+        d2.add_wheel(0.06)
+        d2.update_scan(0.1 * k, *_scan(float("inf")))
+    assert not d2.stalled
+
+
+def test_no_stall_when_driving_alongside_a_wall():
+    """A side wall 0.5 m away is seen at 1.4 m in a 20-degree sector and its range does not
+    shrink while driving parallel to it. That used to look like wheel spin (Gazebo, Dec 2026)."""
+    from ariadne.stall import StallDetector
+
+    a = np.linspace(-np.pi, np.pi, 360, endpoint=False)
+    with np.errstate(divide="ignore"):
+        r = np.where(np.sin(a) > 0.05, 0.5 / np.sin(a), np.inf)  # wall on the left, parallel
+    r = np.minimum(r, 12.0)
+    d = StallDetector()
+    for k in range(40):
+        d.add_wheel(0.05)
+        d.update_scan(0.1 * k, r, a)
+    assert not d.stalled

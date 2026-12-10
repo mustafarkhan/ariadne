@@ -24,16 +24,17 @@
  "samples": 811,
  "link_lost_t": 73.01,
  "stop_time_s": 0.19999999999998863,
- "error_at_link_loss_m": 0.5342242385995206,
+ "error_at_link_loss_m": 0.587721022254608,
  "std_at_link_loss_m": 1.5255651473999023,
- "outbound_m": 29.404509578836493,
- "final_dist_to_entry_m": 7.919414935316335,
- "final_error_m": 21.538795427681627,
+ "outbound_m": 28.428542646431946,
+ "final_dist_to_entry_m": 6.934163612145303,
+ "final_error_m": 21.574294727754136,
  "returned": true,
  "reached": false,
  "checks": {
   "R-07 stop within 1 s": true,
   "holds before acting": true,
   "home within 3 m (if it returned)": false
- }
+ },
+ "note": "re-scored 2026-12-10: ground truth had a +1 m x offset (spawn added twice)"
 }

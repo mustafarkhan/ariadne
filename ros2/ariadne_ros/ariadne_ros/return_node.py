@@ -57,6 +57,8 @@ class AriadneReturn(Node):
         self.route: list[np.ndarray] = []
         self.goal_handle = None
         self.goal_i = None
+        self.route_k = 0
+        self._goal_pending = False
         self.mode = Mode.NOMINAL
 
         self.create_subscription(Header, g("heartbeat_topic"), lambda m: self.sup.heartbeat(self.now()), 10)
@@ -96,6 +98,7 @@ class AriadneReturn(Node):
             if cmd.mode == Mode.RETURNING:
                 self.route = self.crumbs.return_route(self.pose[:2])
                 self.goal_i = None
+                self.route_k = 0
                 self.publish_route()
             if self.mode == Mode.RETURNING and self.goal_handle is not None:
                 self.goal_handle.cancel_goal_async()
@@ -111,25 +114,39 @@ class AriadneReturn(Node):
         if not self.route:
             return
         step = max(1, self.get_parameter("waypoint_step").value)
-        # next waypoint: the first one along the route more than 2 m from the robot
-        i = next((k for k in range(0, len(self.route), step) if math.dist(self.route[k], self.pose[:2]) > 2.0),
-                 len(self.route) - 1)
-        if self.goal_i is not None and i <= self.goal_i and self.goal_handle is not None:
-            return
-        self.goal_i = i
+        last = len(self.route) - 1
+        # progress along the route only moves forward: skip waypoints already within 2 m
+        k = self.route_k
+        while k < last and math.dist(self.route[k], self.pose[:2]) <= 2.0:
+            k = min(last, k + step)
+        self.route_k = k
+        if self.goal_i == k and self.goal_handle is not None:
+            return  # that goal is still being driven
+        if self.goal_i == k and self.goal_handle is None and self._goal_pending:
+            return  # sent, not yet accepted
+        self.goal_i = k
         goal = NavigateToPose.Goal()
         ps = PoseStamped()
         ps.header.frame_id = "map"
         ps.header.stamp = self.get_clock().now().to_msg()
-        ps.pose.position.x, ps.pose.position.y = float(self.route[i][0]), float(self.route[i][1])
+        ps.pose.position.x, ps.pose.position.y = float(self.route[k][0]), float(self.route[k][1])
         ps.pose.orientation.w = 1.0
         goal.pose = ps
         if self.nav.server_is_ready():
+            self._goal_pending = True
             self.nav.send_goal_async(goal).add_done_callback(self._accepted)
 
     def _accepted(self, fut):
+        self._goal_pending = False
         gh = fut.result()
         self.goal_handle = gh if gh.accepted else None
+        if self.goal_handle is not None:
+            gh.get_result_async().add_done_callback(lambda _f, g=gh: self._finished(g))
+
+    def _finished(self, gh):
+        # goal done (reached, aborted or preempted): let follow() send the next or re-send this one
+        if self.goal_handle is gh:
+            self.goal_handle = None
 
     def publish_route(self):
         path = Path()

@@ -92,7 +92,9 @@ overconfident where slip and gyro stress are worse than the filter is told.
 | reactor_building | 60 % | 28 % | 2 % | 2 % |
 | earthquake_rubble | 36 % | 24 % | 10 % | 2 % |
 
-Gazebo: the estimate on the way in was 0.5–1.1 m off after 30 m in all five runs.
+Gazebo: the estimate on the way in was 0.3–0.8 m off after 30 m in all five runs (re-scored on
+2026-12-10: the recorder had added the 1 m spawn offset to the ground truth twice; the real-GNSS
+fixes near the portal also carried that 1 m bias in those runs).
 On the way back, the stand-in driver (no obstacle avoidance) pushed the robot into a
 wall in four of five runs; the wheels kept turning, the estimate kept moving
 (13–30 m of motion that never happened), and the robot stopped when its std
