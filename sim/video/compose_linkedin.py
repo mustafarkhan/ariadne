@@ -22,7 +22,7 @@ from functools import lru_cache
 from multiprocessing import Pool
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 FPS = 30
 FONT_DIR = "/usr/share/fonts/opentype/inter"
@@ -270,6 +270,10 @@ def minimap(canvas, run: Run, t, box, title="LIVE MAP"):
         d.polygon(tri, fill=WHITE + (255,))
     ex, ey = pm((1.0, 0.0))
     d.ellipse((ex - 9, ey - 9, ex + 9, ey + 9), fill=OK + (255,))
+    clip = Image.new("L", canvas.size, 0)
+    ImageDraw.Draw(clip).rounded_rectangle((x0 + 2, y0 + 2, x1 - 3, y1 - 3), 18, fill=255)
+    layer.putalpha(ImageChops.multiply(layer.getchannel("A"), clip))
+    d = ImageDraw.Draw(layer)
     text(d, (ex + 14, ey), "ENTRY", 15, OK, "Bold", "lm")
     ly = y1 - pad - 6
     d.line((x0 + pad, ly, x0 + pad + 26, ly), fill=WHITE + (235,), width=3)
@@ -291,8 +295,8 @@ def telemetry(canvas, run: Run, t, box):
     d_entry = float(np.hypot(r[1] - 1.0, r[2]))
     cells = [("MODE", MODE_TXT.get(mode, mode), MODE_COL.get(mode, WHITE), 2.3),
              ("RADIO", "UP" if link_up else "LOST", OK if link_up else BAD, 1.0),
-             ("GNSS", "spoofed" if run.spoof and any(k != "gnss" and ts <= t for ts, k, *_ in run.spoof) else
-              ("none underground" if d_entry > 4 else "ok"), WARN if run.spoof and run.rejected(t) else WHITE, 1.6),
+             ("GNSS", "spoofed" if run.spoof and any(k != "gnss" and t - 3 <= ts <= t for ts, k, *_ in run.spoof) else
+              ("no signal" if d_entry > 4 else "ok"), WARN if any(k != "gnss" and t - 3 <= ts <= t for ts, k, *_ in run.spoof) else MUTED, 1.6),
              ("FIXES REJECTED", f"{run.rejected(t)}", WARN if run.rejected(t) else WHITE, 1.25),
              ("TRUE ERROR", f"{err:.1f} m", WHITE, 1.15),
              ("FROM ENTRY", f"{d_entry:.0f} m", WHITE, 1.15)]
@@ -365,10 +369,10 @@ def shot_mission(canvas_size, lt, dur, run, tmap, cams, caps, calls, label, spee
             img = telemetry_square(img, run, t, (30, H - 30 - 120, W - 30, H - 30))
     for v0, v1, s, col in calls:
         if v0 <= lt <= v1:
-            img = callout(img, s, col, fade_io(lt - v0, v1 - v0, 0.25, 0.3), W, H, y=(H - 300 if W > H else H - 330))
+            img = callout(img, s, col, fade_io(lt - v0, v1 - v0, 0.25, 0.3), W, H, y=(96 if W > H else 470))
     for v0, v1, s in caps:
         if v0 <= lt <= v1:
-            img = caption(img, s, fade_io(lt - v0, v1 - v0, 0.25, 0.25), W, H) if False else img
+            pass  # captions are drawn by the caller, on top of everything
     return img, [(v0, v1, s) for v0, v1, s in caps if v0 <= lt <= v1]
 
 
@@ -470,19 +474,20 @@ def card_how(W, H, lt, dur, fi, run):
     a = fade_io(lt, dur, 0.3, 0.4)
     land = W > H
     text(d, (W / 2, H * 0.12), "HOW ARIADNE WORKS", 26, ACC, "Bold", "mm", a, tracking=3)
-    steps = [("1", "Knows where it is", "Wheels + gyro fused in a filter that\nalso reports how unsure it is."),
-             ("2", "Refuses fake GPS", "No satellite fix is trusted\nonce the robot is underground."),
-             ("3", "Stops when the link drops", "Halts within one second,\nthen waits for the operator."),
-             ("4", "Comes home, or holds safe", "Drives back on its own breadcrumbs\nonly if it is sure enough.")]
+    steps = [("1", "Knows where it is", "Wheels and gyro fused in a filter that also reports how unsure it is."),
+             ("2", "Refuses fake GPS", "No satellite fix is trusted once the robot is underground."),
+             ("3", "Stops when the link drops", "Halts within one second, then waits for the operator."),
+             ("4", "Comes home, or holds safe", "Drives back along its own breadcrumbs, only if it is sure enough.")]
     if land:
-        cw = W * 0.2
-        xs = [W * 0.1 + k * (cw + W * 0.0267) for k in range(4)]
-        ys = [H * 0.3] * 4
+        cw, gap = W * 0.2, W * 0.02
+        x_start = (W - 4 * cw - 3 * gap) / 2
+        xs = [x_start + k * (cw + gap) for k in range(4)]
+        ys = [H * 0.27] * 4
     else:
         cw = W * 0.4
         xs = [W * 0.07, W * 0.53, W * 0.07, W * 0.53]
-        ys = [H * 0.22, H * 0.22, H * 0.56, H * 0.56]
-    ch = H * (0.5 if land else 0.3)
+        ys = [H * 0.2, H * 0.2, H * 0.56, H * 0.56]
+    ch = H * (0.46 if land else 0.33)
     for k, (n, h1, h2) in enumerate(steps):
         ak = ease((lt - 0.3 - 0.9 * k) / 0.45) * a
         dy = (1 - ease_out((lt - 0.3 - 0.9 * k) / 0.45)) * 30
@@ -494,9 +499,9 @@ def card_how(W, H, lt, dur, fi, run):
             text(d, (x + 30, y + 130 + j * 44), ln, 36, WHITE, "Bold", "la", ak)
         yy = y + 130 + 44 * len(wrap(d, h1, 36, "Bold", cw - 60)) + 16
         for j, ln in enumerate(h2.split("\n")):
-            for jj, l2 in enumerate(wrap(d, ln, 25, "Regular", cw - 60)):
-                text(d, (x + 30, yy), l2, 25, MUTED, "Regular", "la", ak)
-                yy += 34
+            for jj, l2 in enumerate(wrap(d, ln, 27, "Regular", cw - 60)):
+                text(d, (x + 30, yy), l2, 27, MUTED, "Regular", "la", ak)
+                yy += 37
     if land:
         text(d, (W / 2, H * 0.9), "Open ROS 2 stack  ·  works with Nav2  ·  plugs into existing UGVs", 28, MUTED, "Medium", "mm",
              ease((lt - 4.0) / 0.5) * a)
@@ -605,7 +610,7 @@ def storyboard(runs_dir, campaign_dir, W, H):
     end = run.t1
     spoof_t = [ts for ts, k, *_ in run.spoof if k != "gnss"]
     first_spoof = spoof_t[0] if spoof_t else run.t0 + 25
-    keys = [(0.0, run.t0 + 2), (3.0, first_spoof - 3), (7.5, first_spoof + 9), (11.0, lost - 2.0), (14.5, lost + 1.2),
+    keys = [(0.0, run.t0 + 2), (3.0, first_spoof - 0.6), (7.5, first_spoof + 9), (11.0, lost - 2.0), (14.5, lost + 1.2),
             (17.0, ret - 1), (17.0 + max(4.0, (end - ret) / 10.0), end)]
     tmap = mission_timemap(run, keys)
     mdur = keys[-1][0]
@@ -615,14 +620,14 @@ def storyboard(runs_dir, campaign_dir, W, H):
                 return round((s1 - s0) / max(v1 - v0, 1e-6))
         return None
     stop_s = run.res.get("stop_time_s") or 0
-    cams = [(0.0, "cam_hero"), (3.0, "cam_chase"), (11.0, "cam_onboard"), (13.0, "cam_chase"), (17.0, "cam_hero"),
+    cams = [(0.0, "cam_chase"), (3.0, "cam_onboard"), (5.5, "cam_chase"), (11.0, "cam_onboard"), (13.0, "cam_chase"), (17.0, "cam_hero"),
             (17.0 + (mdur - 17.0) * 0.5, "cam_chase")]
     caps = [(0.2, 3.0, "Service tunnel. The operator drives in; GPS is lost at the portal."),
             (3.1, 7.4, "Someone fakes the GPS signal. Ariadne ignores every fake fix."),
             (7.6, 10.9, "It keeps its own position from wheels and gyro."),
             (11.0, 14.4, f"The radio link drops. The robot stops in {stop_s:.2f} s."),
             (14.5, 17.0, "It waits 10 s for the operator. Nobody answers."),
-            (17.1, mdur - 0.2, "It is sure enough of its position, so it drives back to the entry on its own.")]
+            (17.1, mdur - 0.2, "Confident in its position, it drives back to the entry on its own.")]
     rej_total = hero.rejected(end)
     calls = [(3.4, 7.4, f"FAKE GPS REJECTED", WARN), (11.1, 13.6, "LINK LOST · STOPPED", BAD),
              (17.1, 19.6, "RETURNING HOME", ACC)]
@@ -648,15 +653,15 @@ def storyboard(runs_dir, campaign_dir, W, H):
         rr = R[key]
         tl = rr.lost or (rr.t0 + 30)
         t_sim = lambda lt, rr=rr, tl=tl: tl - 18 + lt * 4.5
-        cam = "cam_hero" if key != "mine_collapse" else "cam_chase"
+        cam = "cam_chase"
         shots.append(Shot(4.6, lambda lt, fi, rr=rr, cam=cam, t_sim=t_sim, kicker=kicker, title=title, note=note:
                           card_chapter(W, H, lt, 4.6, fi, rr, cam, t_sim, kicker, title, note)))
 
     n, envs, rej, nsp = load_stats(campaign_dir)
     stats = [(n, lambda v, p: f"{int(v * p):,}", "simulated missions in tunnels, sewers, pipelines and collapsed buildings", WHITE),
              (envs, lambda v, p: f"{int(round(v * p))}", "disaster-inspired environments", WHITE),
-             (100.0 * rej / max(nsp, 1), lambda v, p: f"{v * p:.0f}%", "of GPS spoofing attacks rejected", WARN),
-             (1.0, lambda v, p: "< 1 s", "to stop after the radio link drops (every run)", OK)]
+             (rej, lambda v, p, n=nsp: f"{int(v * p)} / {n}", "simulated GPS spoofing attacks rejected", WARN),
+             (1.0, lambda v, p: "< 1 s", "to stop after the radio link drops, in every Gazebo run", OK)]
     shots.append(Shot(6.0, lambda lt, fi: card_numbers(W, H, lt, 6.0, fi, stats)))
     honest = [("All footage here is simulation: Gazebo Harmonic + ROS 2.", WHITE),
               ("Drift is 3–5% of distance in regular tunnels, worse in rubble and water.", WHITE),
