@@ -70,6 +70,10 @@ class StallDetector:
             decided = approach < c.max_ratio * wheel  # wheels say forward, the wall did not come closer
         elif abs(wheel) <= c.min_wheel_m / 2:
             decided = False  # not driving: nothing to contradict
+        elif wheel > c.min_wheel_m and not (np.isfinite(fr) and fr < c.near_m) and not (np.isfinite(fr0) and fr0 < c.near_m):
+            # driving with nothing close in the swept path: a wedge needs something to be wedged
+            # against, so the stall cannot persist (it froze the estimate in open space otherwise)
+            decided = False
         if decided is True:
             self.good_since = None
             self.bad_since = self.bad_since if self.bad_since is not None else t0

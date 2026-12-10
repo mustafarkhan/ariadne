@@ -211,3 +211,18 @@ def test_no_stall_when_driving_alongside_a_wall():
         d.add_wheel(0.05)
         d.update_scan(0.1 * k, r, a)
     assert not d.stalled
+
+
+def test_stall_releases_when_path_ahead_is_clear():
+    """Once stalled, driving on with nothing in the swept path must clear the stall, or the
+    estimate freezes while the robot really moves (Gazebo reactor run, Dec 2026)."""
+    from ariadne.stall import StallDetector
+
+    d = StallDetector()
+    t = 0.0
+    for _ in range(20):
+        d.add_wheel(0.06); t += 0.1; d.update_scan(t, *_scan(0.3))
+    assert d.stalled
+    for _ in range(20):
+        d.add_wheel(0.06); t += 0.1; d.update_scan(t, *_scan(float("inf")))
+    assert not d.stalled

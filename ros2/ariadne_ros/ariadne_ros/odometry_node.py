@@ -103,6 +103,7 @@ class AriadneOdometry(Node):
         self.create_subscription(Odometry, g("wheel_odom_topic"), self.on_wheel, 20)
         self.create_subscription(Imu, g("imu_topic"), self.on_imu, qos_profile_sensor_data)
         self.stall = StallDetector()
+        self.stall_dist = 0.0  # wheel distance claimed during the current stall
         if g("scan_topic"):
             self.create_subscription(LaserScan, g("scan_topic"), self.on_scan, qos_profile_sensor_data)
         for kind in ("rgb", "depth", "thermal"):
@@ -137,12 +138,19 @@ class AriadneOdometry(Node):
                 self.stall.add_wheel(dist)
                 if self.stall.stalled:
                     # wheels are spinning without moving the robot: do not integrate them,
-                    # but admit that some motion may be hidden (10 % of the claimed distance)
+                    # but admit that up to half of the claimed distance may be real motion we
+                    # cannot see. The std grows with the distance claimed during the stall, so a
+                    # long or mistaken stall drives the supervisor to HOLD_SAFE instead of
+                    # letting a frozen estimate steer the robot.
                     self.ekf.predict(0.0, w, dt)
-                    self.ekf.P[0, 0] += (0.1 * dist) ** 2
-                    self.ekf.P[1, 1] += (0.1 * dist) ** 2
+                    d0 = self.stall_dist
+                    self.stall_dist += abs(dist)
+                    add = (0.5 * self.stall_dist) ** 2 - (0.5 * d0) ** 2
+                    self.ekf.P[0, 0] += add
+                    self.ekf.P[1, 1] += add
                     dist = 0.0
                 else:
+                    self.stall_dist = 0.0
                     self.ekf.predict(dist, w, dt)
                 self.vo_acc += (w * dt, dist)
                 still = abs(self.wheel_v) < self.get_parameter("standstill_speed").value and abs(w) < \
