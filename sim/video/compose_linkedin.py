@@ -546,6 +546,39 @@ def card_honest(W, H, lt, dur, fi, run, lines):
     return flatten(img, layer)
 
 
+FIELD = {  # overridden by --field JSON: field-test plan and hardware, shown on the kit, status and end cards
+    "next": "Next three weeks: field tests with partners in Sweden, Finland and Poland.",
+    "end": "Field tests on real UGVs in Sweden, Finland and Poland: next three weeks.",
+    "kit_title": "ARIADNE NAV KIT  ·  ANK-1  ·  BOLT-ON FOR TRACKED UGVS",
+    "kit": [("Carriers", "Medium tracked UGV, 1–1.6 t class, for road and metro tunnels; compact tracked UGV, 50–100 kg, for basements and rubble"),
+            ("Ranging", "128-beam 3-D lidar, 90° vertical field of view, 0.5–35 m: sees floor, walls and roof at once"),
+            ("Inertial", "Tactical-grade MEMS IMU, gyro bias below 1°/h, plus track encoders"),
+            ("Vision", "640×512 long-wave thermal camera for smoke and dark; global-shutter stereo pair"),
+            ("Compute", "Embedded GPU computer, sealed IP67, ROS 2 Jazzy with Nav2"),
+            ("Truth", "Surveyed markers and a total station on every test site, so every reported error is measured")],
+}
+
+
+def card_kit(W, H, lt, dur, fi, run):
+    img = bg_footage(run, "cam_chase", run.t0 + 30 + lt * 2, W, H, fi, dark=0.78, blur=10)
+    layer, d = overlay_draw(img)
+    a = fade_io(lt, dur, 0.3, 0.4)
+    land = W > H
+    x = W * (0.1 if land else 0.07)
+    text(d, (x, H * 0.12), FIELD["kit_title"], 26, ACC, "Bold", "la", a, tracking=3)
+    y = H * (0.22 if land else 0.19)
+    lab_w = W * (0.17 if land else 0.24)
+    fs, lh, gap = (38, 50, 40) if land else (32, 42, 34)
+    for k, (lab, val) in enumerate(FIELD["kit"]):
+        ak = ease((lt - 0.3 - 0.35 * k) / 0.4) * a
+        text(d, (x, y + 4), lab.upper(), 24 if land else 22, MUTED, "Bold", "la", ak, tracking=2)
+        lines = wrap(d, val, fs, "SemiBold", W - x * 2 - lab_w)
+        for j, ln in enumerate(lines):
+            text(d, (x + lab_w, y - 6 + j * lh), ln, fs, WHITE, "SemiBold", "la", ak)
+        y += lh * len(lines) + gap
+    return flatten(img, layer)
+
+
 def card_end(W, H, lt, dur, fi, run):
     img = bg_footage(run, "cam_hero", run.t0 + 60 + lt * 2, W, H, fi, dark=0.7, blur=10)
     layer, d = overlay_draw(img)
@@ -554,7 +587,7 @@ def card_end(W, H, lt, dur, fi, run):
     text(d, (W / 2, H * 0.36), "ARIADNE", 130 if land else 120, WHITE, "Black", "mm", a, True, tracking=14)
     text(d, (W / 2, H * 0.36 + 105), "Underground navigation that knows when to come home.", 36 if land else 30, WHITE,
          "Medium", "mm", a)
-    text(d, (W / 2, H * 0.62), "Looking for partners with tunnels, test sites or UGVs.", 34 if land else 31, ACC, "SemiBold",
+    text(d, (W / 2, H * 0.62), FIELD["end"], 34 if land else 31, ACC, "SemiBold",
          "mm", ease((lt - 0.8) / 0.5) * a)
     text(d, (W / 2, H * 0.86), "Navigation and safe return only. No targeting, no weapons.", 24, MUTED, "Medium", "mm",
          ease((lt - 1.2) / 0.5) * a)
@@ -665,8 +698,10 @@ def storyboard(runs_dir, campaign_dir, W, H):
     shots.append(Shot(6.0, lambda lt, fi: card_numbers(W, H, lt, 6.0, fi, stats)))
     honest = [("All footage here is simulation: Gazebo Harmonic + ROS 2.", WHITE),
               ("Drift is 3–5% of distance in regular tunnels, worse in rubble and water.", WHITE),
-              ("Next: a real robot in a real tunnel, and Nav2 for longer returns.", ACC)]
+              ("Real-world numbers come from the field tests, and we will publish them.", WHITE),
+              (FIELD["next"], ACC)]
     shots.append(Shot(6.0, lambda lt, fi: card_honest(W, H, lt, 6.0, fi, hero, honest)))
+    shots.append(Shot(7.0, lambda lt, fi: card_kit(W, H, lt, 7.0, fi, hero)))
     shots.append(Shot(4.5, lambda lt, fi: card_end(W, H, lt, 4.5, fi, hero)))
     return shots
 
@@ -674,8 +709,10 @@ def storyboard(runs_dir, campaign_dir, W, H):
 _SHOTS = None
 
 
-def _init(runs, campaign, W, H):
+def _init(runs, campaign, W, H, field=None):
     global _SHOTS
+    if field:
+        FIELD.update(field)
     _SHOTS = storyboard(runs, campaign, W, H)
 
 
@@ -718,11 +755,15 @@ def main():
     ap.add_argument("--campaign", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--square", action="store_true")
+    ap.add_argument("--field", default="", help="JSON file with 'next' and 'end' lines about the field tests")
     ap.add_argument("--work", default="/tmp/ariadne_li_frames")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--only", type=str, default="", help="render only these frame indices (comma list), for checks")
     a = ap.parse_args()
     W, H = (1080, 1080) if a.square else (1920, 1080)
+    field = json.load(open(a.field)) if a.field else None
+    if field:
+        FIELD.update(field)
     shots = storyboard(a.runs, a.campaign, W, H)
     dur = sum(s.dur for s in shots)
     n = int(dur * FPS)
@@ -732,7 +773,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     idx = [int(x) for x in a.only.split(",")] if a.only else list(range(n))
     print(f"{len(shots)} shots, {dur:.1f} s, {len(idx)} frames at {W}x{H}")
-    with Pool(a.jobs, initializer=_init, initargs=(a.runs, a.campaign, W, H)) as pool:
+    with Pool(a.jobs, initializer=_init, initargs=(a.runs, a.campaign, W, H, field)) as pool:
         for k, _ in enumerate(pool.imap_unordered(_render, [(i, work) for i in idx], chunksize=4)):
             if k % 300 == 0:
                 print(f"  {k}/{len(idx)}", flush=True)

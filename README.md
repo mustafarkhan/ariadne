@@ -133,3 +133,4 @@ military trial results.
 ## Licence
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
+- [docs/HARDWARE.md](docs/HARDWARE.md): Ariadne Nav Kit (ANK-1) field hardware and test protocol
