@@ -12,9 +12,10 @@ Named after Ariadne's thread: the line that leads you back out of the labyrinth.
 **Scope: navigation and safe return only.** No target detection, tracking or
 weapon guidance, and none will be accepted.
 
-> Status (v0.3.0, December 2026): all results so far are from simulation
-> (procedural tunnels and Gazebo Harmonic) with modelled sensor noise. Field trials
-> on real UGVs are planned; see [`docs/HARDWARE.md`](docs/HARDWARE.md) for the kit
+> Status (v0.3.0, December 2026): field trials on real UGVs in Sweden, Finland and
+> Poland started on 12 December 2026. All results published here so far are from
+> simulation (procedural tunnels and Gazebo Harmonic) with modelled sensor noise;
+> field results will be added as they come in. See [`docs/HARDWARE.md`](docs/HARDWARE.md) for the kit
 > and test protocol. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Why

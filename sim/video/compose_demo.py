@@ -548,7 +548,7 @@ def card_honest(W, H, lt, dur, fi, run, lines):
 
 FIELD = {  # overridden by --field JSON: field-test plan and hardware, shown on the kit, status and end cards
     "next": "Next: field trials on real UGVs, with results published in the repo.",
-    "end": "Field trials on real UGVs: planned.",
+    "end": "Field trials on real UGVs: under way.",
     "kit_title": "ARIADNE NAV KIT  ·  ANK-1  ·  BOLT-ON FOR TRACKED UGVS",
     "kit": [("Carriers", "Medium tracked UGV, 1–1.6 t class, for road and metro tunnels; compact tracked UGV, 50–100 kg, for basements and rubble"),
             ("Ranging", "128-beam 3-D lidar, 90° vertical field of view, 0.5–35 m: sees floor, walls and roof at once"),

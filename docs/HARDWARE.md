@@ -2,9 +2,10 @@
 
 ANK-1 is a bolt-on navigation kit for tracked UGVs. It is specified by what the
 subsystems must do rather than by vendor, so any carrier or part that meets the
-spec can be used. Field trials on real UGVs in Sweden, Finland and Poland are
-planned for December 2026 to January 2027; results will be published in
-`results/field/` with the same columns as the simulation runs.
+spec can be used. Field trials on real UGVs in Sweden, Finland and Poland started on
+12 December 2026. Results will be published in `results/field/` with the same
+columns as the simulation runs; until then, every number in this repo is from
+simulation.
 
 Scope: navigation and safe return only. The kit has no interface to any weapon or
 targeting system.
