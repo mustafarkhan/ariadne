@@ -40,7 +40,7 @@
  "returned": true,
  "reached": false,
  "checks": {
-  "R-07 stop within 1 s": true,
+  "AR-06 stop within 1 s": true,
   "holds before acting": true,
   "home within 3 m (if it returned)": true
  },

@@ -14,7 +14,7 @@ Contributions that add such functions will not be accepted.
 
 | Who | Need | Today |
 |---|---|---|
-| EOD and CBRN teams (TREC-EOD) | Robot keeps a known position in a cellar or culvert, and comes back when the link fails | Operator drives by camera; on link loss the robot stops and is often recovered by hand |
+| EOD and CBRN teams | Robot keeps a known position in a cellar or culvert, and comes back when the link fails | Operator drives by camera; on link loss the robot stops and is often recovered by hand |
 | Search and rescue (TREC-SAR) | Map and report victim positions in collapsed structures without GNSS | Ground truth in simulation; LiDAR SLAM on expensive platforms |
 | Infantry/engineer UGVs (iMUGS2 class) | GNSS-free position in subterranean terrain, standard vehicle interfaces | Tactical-grade IMUs (costly, export-controlled) or nothing |
 
@@ -34,16 +34,16 @@ Verification methods: **T** test (automated), **S** simulation benchmark,
 | AR-03 | Estimate gyro bias at standstill (zero-velocity update) | T | `PlanarEKF.update_standstill` | Built, tested |
 | AR-04 | Accept absolute fixes (surveyed marker, last good GNSS) only if they pass a chi-square gate at the 99 % level; reject spoofed fixes | T, S | `PlanarEKF.update_position` | Built; S: spoofed fix 40 m off |
 | AR-05 | Record a breadcrumb route (1 m spacing) and shorten it when the path loops back on itself | T | `breadcrumbs.py` | Built, tested |
-| AR-06 | On link loss (no heartbeat for 0.5 s or margin < 3 dB), command zero velocity and reach standstill within 1 s | T | `linkloss.py` | Built, tested. Maps to TREC-EOD R-07 |
+| AR-06 | On link loss (no heartbeat for 0.5 s or margin < 3 dB), command zero velocity and reach standstill within 1 s | T | `linkloss.py` | Built, tested |
 | AR-07 | Hold for a configured time (default 30 s); if the link returns, give control back | T | `linkloss.py` | Built, tested |
 | AR-08 | Drive back along the breadcrumbs only if return is allowed by the mission **and** position std ≤ a threshold (default 2 m); otherwise stay in a safe hold. Never continue the last command blind | T, S | `linkloss.py`, `return_node.py` | Built; S measures both outcomes |
 | AR-09 | Report health: VO rate, modalities in use, gate rejections, position std | I | `~/health` | Built |
 | AR-10 | Expose the pose on an NGVA data-model gateway (STANAG 4754) | I | not started | WP5 |
 | AR-11 | Run on an embedded GPU (Jetson Orin class) at ≥ 5 Hz VO with ≤ 15 W extra | F | not measured | WP4 |
 
-The R-07 mapping uses the TREC-EOD brief's link-loss rule (stop within 1 s, hold,
-never continue blind). The bounded return in AR-08 goes beyond R-07 and is off
-unless the mission enables it.
+AR-06 and AR-07 follow the usual teleoperation link-loss rule (stop within 1 s,
+hold, never continue blind). The bounded return in AR-08 goes beyond that and is
+off unless the mission enables it.
 
 ## 3. Architecture
 
@@ -91,7 +91,7 @@ unless the mission enables it.
 | WP2 | ROS 2 nodes; TREC-SAR integration in Gazebo | colcon build green; TREC-SAR mission with `localization:=ariadne` | Code done; Gazebo run pending |
 | WP3 | Photoreal data: Habitat-Sim pairs at UGV height (`ariadne/habitat/gen_pairs.py`), real recordings | VO trained on mixed data; held-out scene results | Generator written, untested |
 | WP4 | Real robot: basement and tunnel trials, Jetson timing | ISO/IEC 18305-style report from ≥ 10 runs | Not started |
-| WP5 | NGVA gateway, TREC-EOD integration, documentation for evaluators | Demo to an end user | Not started |
+| WP5 | NGVA gateway, teleoperated-UGV integration, documentation for evaluators | Demo to an end user | Not started |
 
 ## 6. Verification
 

@@ -12,8 +12,10 @@ Named after Ariadne's thread: the line that leads you back out of the labyrinth.
 **Scope: navigation and safe return only.** No target detection, tracking or
 weapon guidance, and none will be accepted.
 
-> Status: v0.1, simulation only. The results below come from procedural tunnels
-> with assumed sensor noise. No real robot has run it yet.
+> Status (v0.3.0, December 2026): all results so far are from simulation
+> (procedural tunnels and Gazebo Harmonic) with modelled sensor noise. Field trials
+> on real UGVs are planned; see [`docs/HARDWARE.md`](docs/HARDWARE.md) for the kit
+> and test protocol. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Why
 
@@ -40,13 +42,14 @@ weapon guidance, and none will be accepted.
 | ROS 2 Jazzy nodes (`ariadne_odometry`, `ariadne_return`) and launch | `ros2/ariadne_ros/` |
 | TREC-SAR integration patch | `integrations/trec-sar/` |
 | Specification, requirements, failure modes | `docs/SPEC.md` |
-| Where it fits in existing projects | `docs/INTEGRATION.md` |
+| Integration guide (TREC-SAR worked example) | `docs/INTEGRATION.md` |
+| Field kit (ANK-1) and test protocol | `docs/HARDWARE.md` |
 
 ## Quick start
 
 ```bash
 pip install -e ".[vo,bench,dev]"
-pytest -q                                   # 23 tests
+pytest -q tests                             # unit tests
 python scripts/make_data.py                 # ~35k image pairs from procedural tunnels
 ariadne-train --data data/train.npz --val data/val.npz --out runs/vo.pt --epochs 18
 ariadne-bench --vo runs/vo.pt --seeds 6 --out results
@@ -59,7 +62,7 @@ cd ros2 && colcon build && source install/setup.bash
 ros2 launch ariadne_ros ariadne.launch.py vo_checkpoint:=$PWD/../runs/vo.pt return:=true
 ```
 
-## Test campaign (v0.2)
+## Test campaign
 
 4,000 simulated missions in 4,000 different tunnels across eight environments
 (modelled on Fukushima, mine collapses, flooded metro, sewers, pipelines,
@@ -76,7 +79,7 @@ Full report: [`docs/TEST_CAMPAIGN.md`](docs/TEST_CAMPAIGN.md).
   tunnels) and fails often beyond 50 m. Top gap: wheel spin while wedged against
   a wall is invisible to wheels + gyro.
 
-## Results (v0.1 benchmark, simulation)
+## Benchmark results (simulation)
 
 Four held-out procedural tunnels per condition; 100 m in, a spoofed GNSS fix 40 m off at
 50 m, link lost, 10 s hold, then return. Full table: `results/summary.md`.
@@ -133,4 +136,3 @@ military trial results.
 ## Licence
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
-- [docs/HARDWARE.md](docs/HARDWARE.md): Ariadne Nav Kit (ANK-1) field hardware and test protocol

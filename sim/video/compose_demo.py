@@ -1,8 +1,8 @@
-"""Compose the short Ariadne demo for LinkedIn (1920x1080 or 1080x1080, 30 fps) from recorded
+"""Compose the short Ariadne demo (1920x1080 or 1080x1080, 30 fps) from recorded
 Gazebo missions.
 
-    python3 sim/video/compose_linkedin.py --runs /path/to/hd_runs --campaign results/campaign \
-        --out ariadne_linkedin.mp4 [--square]
+    python3 sim/video/compose_demo.py --runs /path/to/hd_runs --campaign results/campaign \
+        --out ariadne_demo_short.mp4 [--square]
 
 Footage and every number on screen come from the recorded runs (ground truth from Gazebo, the
 estimate from ariadne_odometry, modes from ariadne_return) and from the Monte-Carlo campaign CSV.
@@ -547,8 +547,8 @@ def card_honest(W, H, lt, dur, fi, run, lines):
 
 
 FIELD = {  # overridden by --field JSON: field-test plan and hardware, shown on the kit, status and end cards
-    "next": "Next three weeks: field tests with partners in Sweden, Finland and Poland.",
-    "end": "Field tests on real UGVs in Sweden, Finland and Poland: next three weeks.",
+    "next": "Next: field trials on real UGVs, with results published in the repo.",
+    "end": "Field trials on real UGVs: planned.",
     "kit_title": "ARIADNE NAV KIT  ·  ANK-1  ·  BOLT-ON FOR TRACKED UGVS",
     "kit": [("Carriers", "Medium tracked UGV, 1–1.6 t class, for road and metro tunnels; compact tracked UGV, 50–100 kg, for basements and rubble"),
             ("Ranging", "128-beam 3-D lidar, 90° vertical field of view, 0.5–35 m: sees floor, walls and roof at once"),
@@ -755,7 +755,7 @@ def main():
     ap.add_argument("--campaign", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--square", action="store_true")
-    ap.add_argument("--field", default="", help="JSON file with 'next' and 'end' lines about the field tests")
+    ap.add_argument("--field", default="", help="JSON file overriding the FIELD lines ('next', 'end', 'kit') shown on the cards")
     ap.add_argument("--work", default="/tmp/ariadne_li_frames")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--only", type=str, default="", help="render only these frame indices (comma list), for checks")

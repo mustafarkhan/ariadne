@@ -1,21 +1,22 @@
-# Where Ariadne fits in the existing projects
+# Integrating Ariadne
 
-Ariadne is the navigation layer the TREC family was missing. Each project below
-was checked for where a GNSS-free position and a safe link-loss return would
-replace a shortcut or fill a gap.
+Ariadne runs as two ROS 2 nodes: `ariadne_odometry` (pose, covariance, `map→odom`)
+and `ariadne_return` (link-loss supervisor). A robot stack needs wheel or track
+odometry on `/odom`, a gyro on `/imu` and a `cmd_vel` interface. Topic names are in
+`ros2/ariadne_ros/config/ariadne.yaml`.
 
-| Project | Fit | What changes | Status |
-|---|---|---|---|
-| **TREC-SAR** (civil search and rescue, Gazebo + Nav2) | Strong | Replaces the ground-truth localiser with Ariadne; adds an RGB-D camera; mission manager reads Ariadne's pose | Branch `feature/ariadne-gnss-free-localization`, patch in `integrations/trec-sar/`. TREC-SAR's own tests: 89 passed, 4 skipped |
-| **TREC-EOD** (defence variant, brief stage) | Strong | Ariadne covers the brief's link-loss rule R-07 (stop within 1 s, hold, never continue blind) and the GNSS-free position need; `ariadne_return` is the R-07 node | Repo has README only; Ariadne goes in when the stack is scaffolded |
-| **eod-ugv-teleoperation** (React console + FastAPI robot brain) | Medium | Its command watchdog already stops on lost commands. Ariadne adds the position, the std readout and an operator "return to entry" button; the console can show the breadcrumb route | Not started (needs a ROS 2 bridge or a small WebSocket adapter) |
-| **KAUHA** (wheel loader autonomy) | Weak | Open-pit work has GNSS; Ariadne's EKF could act as the dead-reckoning fallback for the safety position (SR-07) in a tunnel or under a roof | Not planned; mentioned for completeness |
-| **Kestrel**, **edge-situational-awareness** (airborne) | None | Different domain (air, outdoors); Ariadne is ground and underground | — |
+| Robot stack | What to run | Notes |
+|---|---|---|
+| Mission planner already owns link loss | `ariadne_odometry` only | Point the planner's pose input at `/ariadne_odometry/pose_world` |
+| Teleoperated UGV (operator console) | `ariadne_odometry` + `ariadne_return` | Console publishes a heartbeat on `/ocu/heartbeat`; `allow_return` maps to the operator's pre-mission choice. With it off, the robot only stops and holds |
+
+The worked example below is TREC-SAR, a civil search and
+rescue stack in Gazebo with Nav2. The patch is in `integrations/trec-sar/`.
 
 ## TREC-SAR: how to run it
 
 ```bash
-# in trec-sar, on the integration branch
+# in trec-sar, with ariadne-localization.patch applied
 colcon build --symlink-install
 ros2 launch trecsar_bringup bringup.launch.py localization:=ariadne \
     vo_checkpoint:=/path/to/ariadne/runs/vo.pt
@@ -40,15 +41,3 @@ Failure modes to watch in the Gazebo run: TF conflict if the ground-truth
 localiser is also running; VO trained on procedural tunnels meeting Gazebo
 textures (expect a larger VO variance, so the EKF leans on wheels); NIS gate
 rejecting everything after a large initial-pose error.
-
-## TREC-EOD: proposed layout
-
-```
-trec-eod/
-  ros2_ws/src/
-    trec_eod_bringup/      # includes ariadne.launch.py with return:=true
-    ariadne_ros/           # vendored or as a dependency
-```
-
-Mission setting `allow_return` maps to the operator's pre-mission choice. With it
-off, Ariadne gives exactly the R-07 behaviour.

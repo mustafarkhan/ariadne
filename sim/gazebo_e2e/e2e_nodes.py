@@ -311,7 +311,7 @@ class Recorder(Node):
         res["returned"] = any(m.lower().startswith("returning") for _, m in self.modes)
         res["reached"] = any("reached" in m for _, m in self.modes)
         res["checks"] = {
-            "R-07 stop within 1 s": res.get("stop_time_s") is not None and res["stop_time_s"] <= 1.0,
+            "AR-06 stop within 1 s": res.get("stop_time_s") is not None and res["stop_time_s"] <= 1.0,
             "holds before acting": any(m.lower().startswith("holding") for _, m in self.modes),
             "home within 3 m (if it returned)": (not res["returned"]) or res["final_dist_to_entry_m"] <= 3.0,
         }

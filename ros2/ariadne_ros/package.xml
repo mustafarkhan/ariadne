@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>ariadne_ros</name>
-  <version>0.1.0</version>
+  <version>0.3.0</version>
   <description>Ariadne: GNSS-free odometry (learned VO + wheels + gyro) and link-loss return-to-entry for ground robots</description>
   <maintainer email="mustafarkhan@users.noreply.github.com">Mustafa R. Khan</maintainer>
   <license>Apache-2.0</license>
