@@ -1,6 +1,6 @@
 """Ariadne link-loss supervisor: stop, hold, and (optionally) drive back along breadcrumbs.
 
-For teleoperated robots (TREC-EOD, eod-ugv-teleoperation). On a robot whose mission
+For teleoperated robots. On a robot whose mission
 planner already owns link loss (TREC-SAR's mission manager plans link-loss windows),
 run only the odometry node, not this one.
 

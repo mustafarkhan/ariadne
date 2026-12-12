@@ -71,7 +71,7 @@ distance.)
 | Jumping GNSS spoofer rejected | 400 / 400 |
 | Slow-walk spoofer rejected, with the new sky gate | 389 / 400 |
 | Slow-walk spoofer rejected, without it (old behaviour) | 13 / 400 |
-| Gazebo: stop after link loss (TREC-EOD R-07, ≤ 1 s) | 5 / 5, 0.2–0.3 s |
+| Gazebo: stop after link loss (AR-06, ≤ 1 s) | 5 / 5, 0.2–0.3 s |
 | Gazebo: hold before acting | 5 / 5 |
 | Gazebo: holds safe when position std reaches 3 m | 5 / 5 |
 

@@ -1,7 +1,7 @@
 """What the robot does when the radio link drops: a small, testable state machine.
 
-It implements TREC-EOD requirement R-07 ("stop within 1 s, hold position,
-attempt re-link; never continue blind") and adds one optional, bounded step:
+It implements requirement AR-06/AR-07 in docs/SPEC.md ("stop within 1 s, hold
+position, attempt re-link; never continue blind") and adds one optional, bounded step:
 if the link stays down and the robot's own position is still trustworthy, it
 retraces its breadcrumbs towards the last place the link was good, then to the
 entry. "Trustworthy" is a number, not a feeling: the fused position 1-sigma must
@@ -33,10 +33,10 @@ class Mode(str, Enum):
 @dataclass
 class LinkLossConfig:
     link_lost_after_s: float = 0.5  # no heartbeat for this long = link lost
-    stop_deadline_s: float = 1.0  # R-07
+    stop_deadline_s: float = 1.0  # AR-06
     standstill_speed: float = 0.02  # m/s
     hold_s: float = 30.0  # wait this long for a re-link before returning
-    allow_return: bool = True  # operator/mission setting; False = R-07 behaviour only
+    allow_return: bool = True  # operator/mission setting; False = stop and hold only
     max_position_std_m: float = 2.0  # never drive back with a worse position estimate
     return_tolerance_m: float = 1.0
 

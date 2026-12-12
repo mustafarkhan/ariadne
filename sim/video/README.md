@@ -11,4 +11,7 @@
 
 2. Compose: `python3 sim/video/compose_video.py --runs runs/video --out ariadne_demo.mp4 --campaign-png results/campaign/drift_and_return.png`
 
+Short cut (1080p, or `--square` for 1080×1080): `python3 sim/video/compose_demo.py --runs runs/video --campaign results/campaign --out ariadne_demo_short.mp4 [--field field.json]`.
+The field-trial lines and kit card come from `FIELD` in the script and can be overridden with `--field`.
+
 All on-screen numbers come from the recorded runs (Gazebo ground truth, ariadne_odometry, ariadne_return).
