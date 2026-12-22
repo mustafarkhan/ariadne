@@ -22,6 +22,8 @@ ap.add_argument("--lidar", action="store_true", help="2-D laser scanner on the r
 ap.add_argument("--video", action="store_true", help="materials, lights, props and cameras for the demo video")
 ap.add_argument("--hd", action="store_true", help="with --video: PBR concrete textures, 1280x720 cameras, hero camera")
 ap.add_argument("--cam-hz", type=float, default=5.0, help="camera update rate")
+ap.add_argument("--showcase", action="store_true", help="with --hd: lamp housings, cable trays, headlight shadows, "
+                "1080p chase camera. Looks only: nothing is added at the laser's height or to the collision model")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 
@@ -45,6 +47,8 @@ LOOK = {  # wall rgb, floor rgb, ambient, light spacing (0 = dark: headlights on
     "road_tunnel_fire": ((0.5, 0.5, 0.5), (0.2, 0.2, 0.2), 0.03, 0.0),
 }
 wall_rgb, floor_rgb, ambient, light_step = LOOK.get(a.env, LOOK["service_tunnel"])
+if a.showcase:
+    ambient = min(ambient, 0.10)
 mat = lambda rgb: (f"<material><ambient>{rgb[0]} {rgb[1]} {rgb[2]} 1</ambient><diffuse>{rgb[0]} {rgb[1]} {rgb[2]} 1</diffuse>"  # noqa: E731
                    "<specular>0.05 0.05 0.05 1</specular></material>") if a.video else ""
 rng = np.random.default_rng(a.seed)
@@ -96,6 +100,25 @@ if a.video:
             props.append(f"""<light type="point" name="lamp_{k}"><pose>{px:.2f} {py:.2f} 2.3 0 0 0</pose><diffuse>1 0.95 0.85 1</diffuse>
               <specular>0.1 0.1 0.1 1</specular><attenuation><range>12</range><constant>0.3</constant><linear>0.08</linear><quadratic>0.01</quadratic></attenuation><cast_shadows>false</cast_shadows></light>""")
     half = w.width / 2
+    if a.showcase:
+        for i in range(len(cl) - 1):  # a round patch under each joint closes the gaps on the outside of bends
+            x, y = cl[i + 1]
+            props.append(f"""<model name="joint_{i}"><static>true</static><pose>{x:.3f} {y:.3f} -0.001 0 0 {math.atan2(*(cl[i+1]-cl[i])[::-1]):.4f}</pose>
+          <link name="l"><visual name="v"><geometry><box><size>{w.width:.2f} {w.width + 0.8:.2f} 0.002</size></box></geometry>{pbr(TEX["floor"])}</visual></link></model>""")
+        if light_step:
+            for k, sm in enumerate(np.arange(2, total, light_step)):  # housings for the lamps above
+                (px, py), hd = at(sm, 0)
+                props.append(f"""<model name="housing_{k}"><static>true</static><pose>{px:.2f} {py:.2f} 2.45 0 0 {hd:.2f}</pose><link name="l">
+              <visual name="b"><geometry><box><size>1.3 0.2 0.08</size></box></geometry>{mat([0.3, 0.31, 0.32])}</visual>
+              <visual name="t"><pose>0 0 -0.05 0 0 0</pose><geometry><box><size>1.2 0.12 0.03</size></box></geometry><material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><emissive>1 0.96 0.86 1</emissive></material></visual></link></model>""")
+        if a.env in ("service_tunnel", "flooded_metro"):  # cable trays, well above the laser (0.6 m)
+            for side, zs in ((1, (1.75, 1.95)), (-1, (1.85,))):
+                for k, sm in enumerate(np.arange(0.5, total - 1, 1.0)):
+                    (px, py), hd = at(sm + 0.5, side * (half - 0.22))
+                    for q, z in enumerate(zs):
+                        col = [0.13, 0.14, 0.15] if q == 0 else [0.5, 0.2, 0.1]
+                        props.append(f"""<model name="tray_{side}_{k}_{q}"><static>true</static><pose>{px:.2f} {py:.2f} {z} 0 1.5708 {hd:.3f}</pose>
+              <link name="l"><visual name="v"><geometry><cylinder><radius>{0.045 if q == 0 else 0.03}</radius><length>1.06</length></cylinder></geometry>{mat(col)}</visual></link></model>""")
     if a.env in ("reactor_building", "earthquake_rubble", "mine_collapse"):  # debris along the walls
         for k, sm in enumerate(np.arange(4, total, 1.7)):
             side = rng.choice([-1, 1]); sz = rng.uniform(0.15, 0.45, 3)
@@ -111,7 +134,7 @@ if a.video:
     if a.env == "flooded_metro":  # standing water, and rails
         for i in range(len(cl) - 1):
             (x1, y1), (x2, y2) = cl[i], cl[i + 1]
-            L = math.hypot(x2 - x1, y2 - y1) + 0.3
+            L = math.hypot(x2 - x1, y2 - y1) + (0.0 if a.showcase else 0.3)  # overlaps show as bright bands
             props.append(f"""<model name="water_{i}"><static>true</static><pose>{(x1+x2)/2:.3f} {(y1+y2)/2:.3f} 0.06 0 0 {math.atan2(y2-y1, x2-x1):.4f}</pose>
               <link name="l"><visual name="v"><geometry><box><size>{L:.2f} {w.width:.2f} 0.04</size></box></geometry>
               <material><ambient>0.1 0.25 0.35 1</ambient><diffuse>0.15 0.35 0.5 1</diffuse><specular>0.6 0.6 0.6 1</specular></material><transparency>0.35</transparency></visual></link></model>""")
@@ -187,10 +210,11 @@ HD_ROBOT = "\n        ".join(parts)
 SIMPLE_ROBOT = '        <visual name="v"><geometry><box><size>0.7 0.5 0.2</size></box></geometry>\n          <material><ambient>0.2 0.3 0.15 1</ambient><diffuse>0.25 0.35 0.18 1</diffuse></material></visual>\n        <visual name="track_l"><pose>0 0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>\n          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>\n        <visual name="track_r"><pose>0 -0.3 -0.02 0 0 0</pose><geometry><box><size>0.8 0.12 0.22</size></box></geometry>\n          <material><ambient>0.05 0.05 0.05 1</ambient><diffuse>0.08 0.08 0.08 1</diffuse></material></visual>\n        <visual name="mast"><pose>0.15 0 0.3 0 0 0</pose><geometry><cylinder><radius>0.03</radius><length>0.4</length></cylinder></geometry></visual>\n        <visual name="head"><pose>0.2 0 0.5 0 0 0</pose><geometry><box><size>0.12 0.25 0.1</size></box></geometry>\n          <material><ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>\n'
 
 W_, H_ = (1280, 720) if a.hd else (640, 360)
-def _cam(name, pose, fov):
+def _cam(name, pose, fov, W_=W_, H_=H_):
     return (f'<sensor name="{name}" type="camera"><pose>{pose}</pose><always_on>1</always_on><update_rate>{a.cam_hz}</update_rate><topic>{name}</topic>'
             f'<camera><horizontal_fov>{fov}</horizontal_fov><image><width>{W_}</width><height>{H_}</height></image><clip><near>0.05</near><far>60</far></clip></camera></sensor>')
-CAMS = _cam("cam_onboard", "0.36 0 0.24 0 0.04 0", 1.3) + _cam("cam_chase", "-1.9 0.35 1.15 0 0.3 -0.12", 1.25)
+CAMS = _cam("cam_onboard", "0.36 0 0.24 0 0.04 0", 1.3) + _cam("cam_chase", "-1.9 0.35 1.15 0 0.3 -0.12", 1.25,
+                                                                      *((1920, 1080) if a.showcase else (W_, H_)))
 if a.hd:  # low front three-quarter hero shot looking back at the robot
     CAMS += _cam("cam_hero", "1.6 0.75 0.45 0 0.08 -2.72", 1.0)
 
@@ -198,10 +222,10 @@ extras = ""
 if a.video:
     extras = """<light type="spot" name="headlight"><pose>0.35 0 0.45 0 0.15 0</pose><diffuse>1 1 0.95 1</diffuse><specular>0.2 0.2 0.2 1</specular>
           <attenuation><range>25</range><constant>0.2</constant><linear>0.04</linear><quadratic>0.004</quadratic></attenuation>
-          <direction>1 0 -0.12</direction><spot><inner_angle>0.5</inner_angle><outer_angle>1.1</outer_angle><falloff>1</falloff></spot><cast_shadows>false</cast_shadows></light>
+          <direction>1 0 -0.12</direction><spot><inner_angle>0.5</inner_angle><outer_angle>1.1</outer_angle><falloff>1</falloff></spot><cast_shadows>SHADOWS</cast_shadows></light>
         <light type="point" name="worklight"><pose>-0.8 0 1.2 0 0 0</pose><diffuse>0.6 0.6 0.6 1</diffuse><attenuation><range>4</range><constant>0.5</constant><linear>0.3</linear><quadratic>0.1</quadratic></attenuation><cast_shadows>false</cast_shadows></light>
         CAMERAS"""
-    extras = extras.replace("CAMERAS", CAMS)
+    extras = extras.replace("CAMERAS", CAMS).replace("SHADOWS", "true" if a.showcase else "false")
 if a.lidar:
     extras += """<sensor name="lidar" type="gpu_lidar"><pose>0.12 0 0.49 0 0 0</pose><topic>scan</topic><update_rate>10</update_rate>
           <always_on>1</always_on><lidar><scan><horizontal><samples>360</samples><resolution>1</resolution>
@@ -213,9 +237,9 @@ scene = ""
 if a.lidar and not a.video:
     scene = """<plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>"""
 if a.video:
-    scene = f"""<scene><ambient>{ambient} {ambient} {ambient} 1</ambient><background>0 0 0 1</background><shadows>false</shadows><grid>false</grid></scene>
+    scene = f"""<scene><ambient>{ambient} {ambient} {ambient} 1</ambient><background>0 0 0 1</background><shadows>{"true" if a.showcase else "false"}</shadows><grid>false</grid></scene>
   <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>"""
-floor_mat = mat(floor_rgb)
+floor_mat = mat([c * 0.15 for c in floor_rgb] if a.showcase else floor_rgb)
 
 sdf = f"""<?xml version="1.0"?>
 <sdf version="1.9"><world name="tunnel">

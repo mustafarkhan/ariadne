@@ -31,6 +31,7 @@ if [ -n "${E2E_FRAMES:-}" ]; then
   if [ -n "${E2E_HD:-}" ]; then
     VIDEO_ARGS="$VIDEO_ARGS --hd --cam-hz $(python3 -c "print(round(1.0/${E2E_FRAME_DT:-0.4}, 2))")"
     CAM_BRIDGE="$CAM_BRIDGE /cam_hero@sensor_msgs/msg/Image[gz.msgs.Image"
+    [ -n "${E2E_SHOWCASE:-}" ] && VIDEO_ARGS="$VIDEO_ARGS --showcase"
   fi
 fi
 SCAN_TOPIC='""'
@@ -85,5 +86,5 @@ if [ -n "${E2E_NAV2:-}" ]; then
   PIDS="$PIDS $!"
 fi
 WALL=${E2E_TIMEOUT:-600}
-timeout $((WALL + 300)) python3 "$HERE/e2e_nodes.py" "$OUT" "$OUTBOUND" $WALL > "$OUT/e2e.log" 2>&1
+timeout $((WALL + 300)) python3 "${E2E_NODES:-$HERE/e2e_nodes.py}" "$OUT" "$OUTBOUND" $WALL > "$OUT/e2e.log" 2>&1
 cat "$OUT/result.json" 2>/dev/null || { echo "no result"; tail -20 "$OUT/e2e.log"; }

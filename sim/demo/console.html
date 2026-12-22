@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ariadne live console</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="console.css">
+<style>body{margin:0;background:#101418}h1{font:700 19px/1 Manrope,system-ui,sans-serif;color:#f3f5f6;margin:0;padding:14px 14px 4px}h1 span{font-weight:500;color:#a9b4bd}</style></head><body>
+<h1>Ariadne live console <span id="st">connecting</span></h1><main id="con"></main><script src="console.js"></script><script>
+{
+  const c = makeConsole(document.getElementById("con")), st = document.getElementById("st");
+  const cams = [["cam_chase", "Chase"], ["cam_onboard", "On board"], ["cam_hero", "Front"]], img = new Image();
+  img.alt = "Live camera"; c.el(".view").append(img); c.el(".view").style.height = "100%";
+  const pick = n => { img.src = "/cam/" + n; c.el(".cams").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.c === n)); };
+  for (const [n, label] of cams) { const b = document.createElement("button"); b.dataset.c = n; b.textContent = label; b.onclick = () => pick(n); c.el(".cams").append(b); }
+  pick("cam_chase");
+  const post = (u, d) => fetch(u, {method: "POST", body: JSON.stringify(d)}).catch(() => {});
+  c.el(".ctl").innerHTML = `<button id="link" class="stop">Cut the radio</button><button id="spoof">Fake the GNSS</button>
+    <button id="auto">Drive in</button><p>Or drive with the arrow keys. The robot obeys only while the radio is up.</p>`;
+  const b = i => document.getElementById(i);
+  let r = null;
+  b("link").onclick = () => post("/do", {do: r && !r.link ? "restore" : "cut"});
+  b("spoof").onclick = () => post("/do", {do: r && r.spoof ? "spoof_off" : "spoof_on"});
+  b("auto").onclick = () => post("/do", {do: r && r.auto ? "hold" : "drive_in"});
+  const keys = new Set(), K = {ArrowUp: [.5, 0], ArrowDown: [-.3, 0], ArrowLeft: [0, .6], ArrowRight: [0, -.6]};
+  addEventListener("keydown", e => { if (K[e.key] && !/INPUT/.test(e.target.tagName)) { e.preventDefault(); keys.add(e.key); } });
+  addEventListener("keyup", e => keys.delete(e.key)); addEventListener("blur", () => keys.clear());
+  setInterval(() => { if (keys.size) { let v = 0, w = 0; for (const k of keys) { v += K[k][0]; w += K[k][1]; } post("/drive", {v, w}); } }, 150);
+  const es = new EventSource("/events");
+  es.onmessage = e => { r = JSON.parse(e.data); st.textContent = ""; c.apply(r); c.draw();
+    b("link").textContent = r.link ? "Cut the radio" : "Restore the radio"; b("link").className = r.link ? "stop" : "";
+    b("spoof").textContent = r.spoof ? "Stop the fake GNSS" : "Fake the GNSS"; b("spoof").setAttribute("aria-pressed", r.spoof);
+    b("auto").textContent = r.auto ? "Stop driving" : "Drive in"; };
+  es.onerror = () => { st.textContent = "no connection to the simulation"; };
+}
+</script></body></html>

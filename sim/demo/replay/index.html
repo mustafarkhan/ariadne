@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Ariadne mission replay</title>
+<meta name="claude:search" content="Interactive replay of simulated missions by a tracked ground robot that finds its way home underground after its GNSS and radio are lost. Pick a mission, play it, and scrub through video, laser map, planner path and position error side by side. Dark operator console above a white product page with results, integration details and limits. Also known as a robot navigation demo or flight-recorder replay.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="console.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#f3f5f6);--sl:light-dark(#4c5863,#a9b4bd);--ln:light-dark(#d3d9de,#333c45);--fl:light-dark(#f1f3f4,#1b2127);--ye:#ffd84a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,60px) max(4vw,16px)}.in{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(30px,4.2vw,50px);line-height:1.06;font-weight:800;letter-spacing:-.02em;margin:0;max-width:21ch;text-wrap:balance}
+h2{font-size:clamp(25px,2.8vw,36px);line-height:1.12;font-weight:800;letter-spacing:-.015em;margin:0 0 18px;max-width:26ch;text-wrap:balance}
+h3{font-size:19px;margin:0 0 4px;line-height:1.3}p{margin:0 0 12px;max-width:66ch}
+.top{padding-block:clamp(22px,3vw,40px)}.top .in{display:grid;grid-template-columns:3fr 2fr;gap:24px;align-items:end}.top p{margin:0;color:var(--sl)}
+.ink{background:#101418;padding-block:12px}.ink .in{max-width:1500px}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 12px 0;scrollbar-width:thin}
+.tabs button{flex:none;font:600 16px/1.2 Manrope,system-ui,sans-serif;text-align:left;color:#f3f5f6;background:#1b2127;border:1px solid #333c45;border-radius:6px;padding:11px 16px;min-height:48px;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--ye);color:#101418;border-color:var(--ye)}.tabs button:focus-visible{outline:3px solid #fff;outline-offset:-3px}
+.say{color:#d5dde3;padding:12px 14px 2px;margin:0;max-width:92ch}
+.ye{background:var(--ye);color:#101418}.big{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.big b{display:block;white-space:nowrap;font-size:clamp(32px,4.2vw,54px);line-height:1;font-weight:800;letter-spacing:-.03em}.big span{display:block;margin-top:8px;font-weight:600;line-height:1.35;max-width:24ch}
+.rows{display:grid;gap:7px;margin:0 0 14px}.row{display:grid;grid-template-columns:210px minmax(0,1fr);gap:14px;align-items:center}
+.tr{background:var(--fl);border-radius:3px;height:30px;position:relative}.tr i{position:absolute;inset:0 auto 0 0;background:#ffd84a;border-radius:3px}.tr em{position:absolute;inset:0 auto 0 10px;display:flex;align-items:center;font-style:normal;font-weight:700;font-size:15px;color:var(--ink);white-space:nowrap}
+.tr em.o{left:auto;transform:none}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,64px)}
+dl{margin:0}dl div{border-top:1px solid var(--ln);padding:12px 0;display:grid;grid-template-columns:10em minmax(0,1fr);gap:14px}dt{font-weight:700}dd{margin:0;color:var(--sl)}code{font-size:.88em;overflow-wrap:anywhere}
+.lim{background:var(--fl)}.lim ul{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px clamp(24px,4vw,64px)}.lim li{border-top:3px solid var(--ink);padding-top:12px}.lim li:last-child:nth-child(odd){grid-column:1/-1}.lim p{margin:0;color:var(--sl)}
+small{font-size:14px;color:var(--sl)}footer{color:var(--sl);font-size:15px}
+@media(max-width:820px){.top .in,.two{grid-template-columns:minmax(0,1fr)}.big{grid-template-columns:repeat(2,minmax(0,1fr))}.lim ul{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr);gap:2px}.ink{padding-inline:0}dl div{grid-template-columns:minmax(0,1fr);gap:2px}}
+</style></head><body>
+<header class="band top"><div class="in"><h1>A robot that comes home when GPS and radio are gone</h1>
+<p>Ariadne adds navigation and safe return to tracked ground robots working in tunnels, mines and damaged buildings. Play a mission below. Everything shown was recorded from the actual software running in simulation.</p></div></header>
+<section class="ink band"><div class="in"><div class="tabs" role="tablist" aria-label="Missions"></div><p class="say" id="say"></p><div id="con"></div></div></section>
+<section class="ye band"><div class="in big" id="big"></div></section>
+<section class="band"><div class="in"><h2 id="rh"></h2><div class="rows" id="rows"></div>
+<small>Distance between the robot's real position and where it believed it was, at the moment the radio link was cut. Gazebo simulation with the real Nav2 planner and laser correction on. Includes the missions above.</small></div></section>
+<section class="band" style="padding-top:0"><div class="in two">
+<div><h2>It fits the robot you already have</h2><dl>
+<div><dt>Needs</dt><dd>Track or wheel speed, a gyro, a 2D laser scan (a 3D lidar works too) and a velocity command input</dd></div>
+<div><dt>Gives back</dt><dd>Position with its own uncertainty, link state, and the drive home, as standard ROS 2 messages</dd></div>
+<div><dt>Planner</dt><dd>Nav2, unmodified. Ariadne sends it goals along the trail it recorded on the way in. No map needed beforehand</dd></div>
+<div><dt>Software</dt><dd>ROS 2 Jazzy. The decision logic has no ROS dependency and is covered by automated tests</dd></div></dl></div>
+<div><h2>The field kit, by specification</h2><dl>
+<div><dt>Carrier</dt><dd>Tracked UGV: 1 to 1.6 t for road and metro tunnels, or 50 to 100 kg for basements and rubble</dd></div>
+<div><dt>Laser</dt><dd>3D lidar, 128 beams, 90° vertical view, 0.5 to 35 m</dd></div>
+<div><dt>Inertial</dt><dd>Tactical-grade unit, gyro bias below 1°/h, with track encoders</dd></div>
+<div><dt>Computer</dt><dd>Sealed embedded GPU computer, 8 or more cores, 24 V</dd></div></dl></div></div></section>
+<section class="lim band"><div class="in"><h2>What it cannot do yet</h2><ul>
+<li><h3>These are simulation results</h3><p>No result on this page comes from a real robot. The robot model is a small tracked UGV with simulated wheel, gyro and laser noise.</p></li>
+<li id="slip"><h3>Slipping tracks in long, straight tunnels</h3><p>Smooth parallel walls look the same all along, so the laser cannot see forward movement. If the tracks slip there, the position can be 6 to 9 m off without the robot knowing. Such sites need surveyed markers or cameras.</p></li>
+<li><h3>Trips beyond about 50 m</h3><p>In a separate set of 4,000 simplified simulations without laser correction, the drive home often failed beyond 50 m. The missions shown here go 20 to 30 m in.</p></li>
+<li><h3>Fake GNSS at the entrance</h3><p>Within 10 m of the entry, satellite fixes are still allowed. In one test, 4 of 125 fake fixes got through there because they moved slowly, and shifted the position by 0.3 m. Deeper in, every satellite fix is refused.</p></li>
+<li><h3>It is navigation only</h3><p>Ariadne does not detect, track or engage targets, and it has no interface to any weapon.</p></li></ul></div></section>
+<footer class="band"><div class="in">In the simulator the true position is known, so the page can show the real error. The robot never receives it.</div></footer>
+<script src="console.js"></script><script>
+{
+  const M = {
+    tunnel: ["Service tunnel", "The operator drives in and GNSS fades at the portal. Deeper in, an attacker broadcasts a fake position, first 40 m to the side and later drifting away slowly. At 30 m the radio is cut and nobody comes back."],
+    reactor: ["Reactor building", "Narrow, dark and full of bends and debris, modelled on what robots met at Fukushima Daiichi. The radio is cut and the robot finds its own way out."],
+    mine: ["Mine drift", "The radio is cut, and the robot starts home. Halfway back the link returns: it stops driving itself and hands control to the operator."],
+    metro: ["Flooded metro", "A wide tunnel with standing water and no light. The radio is cut and the robot drives home."]};
+  const ENV = {service_tunnel: "Service tunnel", mine_collapse: "Mine drift", sewer_pipe: "Sewer pipe", reactor_building: "Reactor building", flooded_metro: "Flooded metro"};
+  const $ = s => document.querySelector(s), con = makeConsole($("#con")), E = con.el;
+  let sum, cur, rec = [], i = 0, T = 0, playing = false, rate = 1, prev = 0, cam = "chase", token = 0;
+  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.preload = "auto"; v.setAttribute("aria-label", "Camera view of the mission");
+  E(".view").append(v); E(".view").style.height = "100%";
+  for (const [k, l] of [["chase", "Chase"], ["onboard", "On board"]]) { const b = document.createElement("button"); b.textContent = l; b.dataset.c = k; b.onclick = () => { cam = k; source(); }; E(".cams").append(b); }
+  E(".ctl").innerHTML = `<button id="play">Play</button><button id="sp" aria-label="Playback speed">1×</button><input id="bar" type="range" min="0" step="0.1" value="0" aria-label="Position in the mission"><span id="clk"></span><button id="jump">Jump to link loss</button>`;
+  const bar = $("#bar");
+  function source() { E(".cams").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.c === cam));
+    film(`video/${cur.id}_${cam}.mp4`); }
+  const films = new Map(); let want = "";  // whole files in memory, so jumping works on any server
+  async function film(u) { want = u; const show = b => { if (want !== u) return; E(".sim").textContent = "Gazebo simulation"; v.src = b; v.playbackRate = rate; v.currentTime = T; if (playing) v.play().catch(() => {}); };
+    if (films.has(u)) return show(films.get(u));
+    v.removeAttribute("src"); v.load();
+    try { const r = await fetch(u); if (!r.ok) throw r.status; const rd = r.body.getReader(), parts = []; let n = 0;
+      for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); n += value.length; if (want === u) E(".sim").textContent = `Loading video, ${(n / 1e6).toFixed(0)} MB`; }
+      films.set(u, URL.createObjectURL(new Blob(parts, {type: "video/mp4"}))); show(films.get(u)); } catch (e) { show(u); } }
+  function to(t) { if (i && rec[i - 1].t - cur.t0 > t) { con.reset(); i = 0; }
+    while (i < rec.length && rec[i].t - cur.t0 <= t + 1e-6) con.apply(rec[i++]);
+    if (!i && rec.length) con.apply(rec[i++]);
+    con.draw(); bar.value = t; const s = Math.floor(t), d = Math.floor(cur.t1 - cur.t0), f = x => `${Math.floor(x / 60)}:${String(x % 60).padStart(2, "0")}`; $("#clk").textContent = `${f(s)} / ${f(d)}`; }
+  function seek(t) { T = Math.max(0, Math.min(t, cur.t1 - cur.t0)); v.currentTime = T; to(T); }
+  function play(on) { playing = on; $("#play").textContent = on ? "Pause" : "Play"; if (on) { if (T >= cur.t1 - cur.t0 - .2) seek(0); v.play().catch(() => {}); } else v.pause(); }
+  function step(now) { const dt = Math.min(.25, (now - prev) / 1000); prev = now;
+    if (playing && rec.length) { T += dt * rate; if (v.readyState > 2 && !v.paused && Math.abs(v.currentTime - T) > .35 * rate) v.currentTime = T;
+      if (T >= cur.t1 - cur.t0) { T = cur.t1 - cur.t0; play(false); } to(T); } requestAnimationFrame(step); }
+  $("#play").onclick = () => play(!playing);
+  $("#sp").onclick = e => { rate = {1: 2, 2: 4, 4: 1}[rate]; e.target.textContent = rate + "×"; v.playbackRate = rate; };
+  bar.oninput = () => seek(+bar.value);
+  $("#jump").onclick = () => { const r = rec.find(r => !r.link); if (r) seek(r.t - cur.t0 - 2); };
+  async function load(id, at) { const my = ++token; play(false); cur = sum.runs.find(r => r.id === id);
+    document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.m === id)); $("#say").textContent = M[id][1];
+    const d = await (await fetch(`data/${id}.json`)).json(); if (my !== token) return;
+    rec = d; i = 0; T = 0; con.reset(); bar.max = (cur.t1 - cur.t0).toFixed(1); source(); seek(at || 0); }
+  (async () => {
+    sum = await (await fetch("data/summary.json")).json();
+    for (const r of sum.runs) { const b = document.createElement("button"); b.role = "tab"; b.dataset.m = r.id; b.textContent = M[r.id][0]; b.onclick = () => load(r.id); $(".tabs").append(b); }
+    const ms = sum.missions, back = ms.filter(r => r.returned), mx = f => Math.max(...ms.map(f)), sp = sum.spoof, big = [
+      [`${back.filter(r => r.final_dist_to_entry_m <= 3).length} of ${back.length}`, "drives home ended at the entry, on the final version of the software"], [`${Math.max(...sum.runs.map(r => r.result.stop_after_cut_s)).toFixed(1)} s`, "from cutting the radio to standstill, the slowest of the missions above"],
+      [`${Math.max(...back.map(r => r.final_dist_to_entry_m)).toFixed(1)} m`, "farthest any of them stopped from the entry"],
+      [`${sp.gnss_spoof_jump[0] + sp.gnss_spoof_drift[0]}/${sp.gnss_spoof_jump[1] + sp.gnss_spoof_drift[1]}`, "GNSS spoofing attacks refused, in the simplified simulations"]];
+    for (const [a, t] of big) { const d = document.createElement("div"), b = document.createElement("b"), s = document.createElement("span"); b.textContent = a; s.textContent = t; d.append(b, s); $("#big").append(d); }
+    const top = mx(r => r.error_at_link_loss_m); $("#rh").textContent = `At link loss, the position was off by ${top.toFixed(1)} m at most`;
+    for (const r of [...ms].sort((a, b) => a.error_at_link_loss_m - b.error_at_link_loss_m)) { const d = document.createElement("div"); d.className = "row"; const n = document.createElement("span"), t = document.createElement("div"), q = document.createElement("i"), e = document.createElement("em"); t.className = "tr";
+      n.textContent = `${ENV[r.env] || r.env}, ${Math.round(r.outbound_m)} m in`; const p = 80 * r.error_at_link_loss_m / top; q.style.width = p + "%"; e.style.left = `calc(${p}% + 10px)`; e.textContent = r.error_at_link_loss_m.toFixed(2) + " m"; t.append(q, e); d.append(n, t); $("#rows").append(d); }
+    const h = location.hash.slice(1); await load(sum.runs.some(r => r.id === h) ? h : sum.runs[0].id);
+    const r = rec.find(r => r.mode === "RETURNING"); if (r) seek(r.t - cur.t0 + 12);  // open mid-mission; Play carries on from here
+    requestAnimationFrame(t => { prev = t; step(t); });
+  })().catch(e => { $("#say").textContent = "The recorded mission could not be loaded. Reload the page to try again."; console.error(e); });
+}
+</script></body></html>
