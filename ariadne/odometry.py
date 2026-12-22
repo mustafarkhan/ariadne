@@ -8,6 +8,13 @@ because the link-loss supervisor uses that uncertainty to decide whether the rob
   wheels quiet   the robot may still be moving: the position sigma grows by an assumed speed x time
   stall          wheel distance is ignored, and half of it is added to the position sigma
 
+Laser scan matching (``on_scan`` with ``points``) measures the motion the wheels get wrong. It is
+checked against the two sensors that fail differently before it may correct anything:
+  turn           must agree with the gyro, otherwise the match is wrong and is dropped
+  less distance  than the wheels claim is wheel spin: the scan is believed
+  more distance  than the wheels claim cannot be spin (something large may be moving past the
+                 robot): the position sigma grows by the difference, the position does not move
+
 Two clocks: ``now`` is the receiver's clock and is only used to notice silence; ``stamp`` is the
 IMU message time and is used for integration.
 """
@@ -20,8 +27,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .fusion import FusionConfig, PlanarEKF, UpdateResult
+from . import se2
+from .fusion import SCAN, FusionConfig, PlanarEKF, UpdateResult
 from .plausibility import SkyGate
+from .scan_match import ScanMatchConfig, ScanMatcher
 from .stall import StallDetector
 
 
@@ -35,10 +44,23 @@ class OdometryConfig:
     standstill_rate: float = 0.03  # rad/s: largest mean gyro reading still taken for bias
     standstill_s: float = 1.0
     gnss_max_depth_m: float = 10.0
+    # laser scan matching: a new keyframe after this much motion, or after key_s while the wheels turn
+    # (few, long intervals: the errors that do not average out come once per keyframe)
+    key_dist_m: float = 1.0
+    key_yaw_rad: float = 0.5
+    key_s: float = 3.0
+    # the wheels are taken to be wrong when scan and wheels disagree by more than this ...
+    slip_gap_m: float = 0.08
+    slip_gap_per_m: float = 0.05  # ... plus this per metre the wheels claim
+    scan_yaw_tol_rad: float = 0.05  # largest disagreement with the gyro over one keyframe interval
+    scan_overshoot: float = 0.2  # share by which a match may exceed the wheel distance ...
+    scan_overshoot_m: float = 0.08  # ... plus this
+    scan_max_failures: int = 3  # in a row, then start again from a new keyframe
 
 
 class OdometryCore:
-    def __init__(self, cfg: OdometryConfig | None = None, fusion: FusionConfig | None = None):
+    def __init__(self, cfg: OdometryConfig | None = None, fusion: FusionConfig | None = None,
+                 matching: ScanMatchConfig | None = None):
         self.cfg = cfg or OdometryConfig()
         self.ekf = PlanarEKF(fusion or FusionConfig())
         self.stall = StallDetector()
@@ -57,6 +79,16 @@ class OdometryCore:
         self._blind_dist = 0.0
         self._still_t = 0.0
         self._still_w: deque[tuple[float, float]] = deque()  # (dt, gyro) while the wheels stand still
+        self.matcher = ScanMatcher(matching)
+        self.scan_updates = 0  # matches fused
+        self.scan_slips = 0  # of those, how often the wheels had claimed too much
+        self.scan_rejected = 0
+        self.scan_note = "no scan yet"
+        self._dr = np.zeros(3)  # wheels + gyro alone, to relate scan times to the present
+        self._dr_log: deque[tuple[float, np.ndarray, float]] = deque(maxlen=100)  # (stamp, _dr, wheel path)
+        self._gyro_used = False
+        self._path = 0.0  # distance the wheels claim, stalled or not
+        self._key: dict | None = None
 
     # ---------------------------------------------------------------- status
     @property
@@ -110,8 +142,13 @@ class OdometryCore:
             self._stamp += dt  # late samples from this interval must not be integrated again
         self._propagate(now, dt, None)
 
-    def on_scan(self, t: float, ranges, angles) -> bool:
-        return self.stall.update_scan(t, ranges, angles)
+    def on_scan(self, t: float, ranges, angles, points=None) -> bool:
+        """One laser scan. ``ranges``/``angles`` feed the stall detector (0 = forward); ``points``, the
+        same returns in the base frame as (n, 2), also switch on scan matching. Returns stalled."""
+        stalled = self.stall.update_scan(t, ranges, angles)
+        if points is not None and self._stamp is not None:
+            self._match_scan(t, points)
+        return stalled
 
     def on_fix(self, xy, sigma: float, is_gnss: bool) -> tuple[UpdateResult, str]:
         """Absolute fix. Returns the result and, when rejected, the reason."""
@@ -126,6 +163,101 @@ class OdometryCore:
             self.sky.reanchor(self.ekf.pose[:2])  # a surveyed marker is trusted to correct the depth
         return r, ""
 
+    # ---------------------------------------------------------------- laser scan matching
+    def _at(self, stamp: float) -> tuple[np.ndarray, float] | None:
+        """Dead-reckoned pose and wheel path when the scan was taken (scans arrive late)."""
+        log = self._dr_log
+        if not log or stamp < log[0][0] - 0.1 or stamp > log[-1][0] + self.cfg.imu_timeout_s:
+            return None
+        for s, dr, path in reversed(log):
+            if s <= stamp:
+                return dr, path
+        return log[0][1], log[0][2]
+
+    def _set_key(self, stamp: float, points, dr: np.ndarray, path: float) -> None:
+        self.ekf.clone(SCAN)
+        scan = self.matcher.keyframe(points)
+        self._key = None if scan is None else {
+            "scan": scan, "t": stamp, "path": path, "lag": se2.between(self._dr, dr),
+            "dr": dr, "last": np.zeros(3), "last_dr": dr, "failures": 0}
+        if scan is None:
+            self.scan_note = "too few walls in view"
+
+    def _match_scan(self, stamp: float, points) -> None:
+        c = self.cfg
+        at = self._at(stamp)
+        if at is None:
+            self.scan_note = "scan time does not fit the IMU time"
+            self._key = None
+            return
+        dr, path = at
+        k = self._key
+        if k is None or not 0 <= stamp - k["t"] < c.clock_jump_s:
+            self._set_key(stamp, points, dr, path)
+            return
+        # start from the previous match, which stays right while the wheels are wrong
+        guess = se2.compose(k["last"], se2.between(k["last_dr"], dr))
+        m = self.matcher.match(k["scan"], points, guess)
+        if not m.ok:
+            self.scan_note = m.reason
+            k["failures"] += 1
+            if k["failures"] >= c.scan_max_failures:
+                self.scan_rejected += 1
+                self._set_key(stamp, points, dr, path)
+            return
+        k["failures"] = 0
+        k["last"], k["last_dr"] = m.delta, dr
+        claimed = path - k["path"]
+        moved = math.hypot(m.delta[0], m.delta[1])
+        dead_reckoned = se2.between(k["dr"], dr)
+        agree = (math.dist(m.delta[:2], dead_reckoned[:2]) <= self._slip_gap(claimed)
+                 and abs(se2.wrap(m.delta[2] - dead_reckoned[2])) <= c.scan_yaw_tol_rad)
+        if agree and moved < c.key_dist_m and abs(m.delta[2]) < c.key_yaw_rad and claimed < 2 * c.key_dist_m and (
+                stamp - k["t"] < c.key_s or claimed < 0.02):
+            return
+        self._fuse_match(m, claimed)
+        self._set_key(stamp, points, dr, path)
+
+    def _slip_gap(self, claimed: float) -> float:
+        return self.cfg.slip_gap_m + self.cfg.slip_gap_per_m * claimed
+
+    def _fuse_match(self, m, claimed: float) -> None:
+        c = self.cfg
+        # from "keyframe scan to this scan" to "clone to now": both scans are a little old
+        delta = se2.compose(se2.compose(self._key["lag"], m.delta), se2.between(self._key["last_dr"], self._dr))
+        pred = se2.between(self.ekf.x[SCAN:SCAN + 3], self.ekf.x[:3])
+        if abs(se2.wrap(delta[2] - pred[2])) > c.scan_yaw_tol_rad and self._gyro_used:
+            self.scan_rejected += 1
+            self.scan_note = "turn disagrees with the gyro"
+            return
+        # what the walls can tell about the disagreement in distance
+        seen = np.eye(2) if m.observed else self._seen(m.cov)
+        gap = float(np.linalg.norm(seen @ (delta[:2] - pred[:2])))
+        slip = gap > self._slip_gap(claimed)
+        if slip:
+            if float(np.linalg.norm(seen @ delta[:2])) > (1 + c.scan_overshoot) * claimed + c.scan_overshoot_m:
+                self._add_position_sigma(0.0, gap)
+                self.scan_rejected += 1
+                self.scan_note = "walls moved more than the wheels"
+                return
+            self._add_position_sigma(0.0, 3 * gap)  # the prediction is void: let the scan decide
+        if not self.ekf.update_scan(delta, m.cov).accepted:
+            self._add_position_sigma(0.0, gap)
+            self.scan_rejected += 1
+            self.scan_note = "disagrees with the odometry"
+            return
+        self.scan_slips += slip
+        self.scan_updates += 1
+        self.scan_note = "ok" if m.observed else "ok, distance along the tunnel from the wheels"
+        if m.observed:  # the motion since the keyframe is known: nothing left to be unsure about
+            self._stall_dist = self._blind_dist = 0.0
+
+    @staticmethod
+    def _seen(cov: np.ndarray) -> np.ndarray:
+        """Projector onto the translation direction the walls do constrain."""
+        _, v = np.linalg.eigh(cov[:2, :2])
+        return np.outer(v[:, 0], v[:, 0])
+
     # ---------------------------------------------------------------- propagation
     def _add_position_sigma(self, before: float, after: float) -> None:
         """Grow the position sigma from ``before`` to ``after`` metres (one systematic error, so the
@@ -139,6 +271,7 @@ class OdometryCore:
         v = self.wheel_v if wheels else 0.0
         w = gyro if gyro is not None else (self.wheel_w if wheels else 0.0)
         dist = v * dt
+        self._path += abs(dist)
         self.stall.add_wheel(dist, (w - float(self.ekf.x[3]) if gyro is not None else w) * dt)
         if self.stall.stalled:
             # up to half of the claimed distance may be real motion we cannot see
@@ -171,6 +304,10 @@ class OdometryCore:
             self.ekf.predict(dist, w, dt)
         self.sky.propagate(dist, self.yaw_rate, dt)
         self.vo_acc += (w * dt, dist)
+        self._dr = se2.compose(self._dr, np.array([dist, 0.0, self.yaw_rate * dt]))
+        self._gyro_used = gyro is not None
+        if self._stamp is not None:
+            self._dr_log.append((self._stamp, self._dr, self._path))
 
     def _reset_still(self) -> None:
         self._still_t = 0.0

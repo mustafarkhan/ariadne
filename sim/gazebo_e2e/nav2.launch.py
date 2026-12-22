@@ -23,8 +23,4 @@ def generate_launch_description():
     nodes.append(Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
                       name="lifecycle_manager_navigation", output="screen",
                       parameters=[sim, {"autostart": True, "bond_timeout": 10.0, "node_names": [n for _, n, _ in SERVERS]}]))
-    # the laser frame as ros_gz_bridge names it; the lidar sits 0.12 m ahead of and 0.49 m above base_link
-    nodes.append(Node(package="tf2_ros", executable="static_transform_publisher", name="laser_tf", parameters=[sim],
-                      arguments=["--x", "0.12", "--z", "0.59", "--frame-id", "base_footprint",
-                                 "--child-frame-id", "ugv/base_link/lidar"]))
     return LaunchDescription(nodes)

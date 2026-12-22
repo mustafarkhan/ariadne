@@ -1,15 +1,16 @@
 """Error-state-free planar EKF that fuses wheels, gyro, learned VO and absolute fixes.
 
-State: x = [x, y, yaw, gyro_bias, cx, cy, cyaw, wheel_scale]. cx, cy, cyaw are a *stochastic
-clone* of the pose at the previous VO keyframe, so a VO delta (a relative
+State: x = [x, y, yaw, gyro_bias, cx, cy, cyaw, wheel_scale, sx, sy, syaw]. cx, cy, cyaw are a
+*stochastic clone* of the pose at the previous VO keyframe, so a VO delta (a relative
 measurement between two frames) is fused correctly with its cross-covariance
-instead of being treated as an absolute fix. wheel_scale is a correction factor on wheel
+instead of being treated as an absolute fix. sx, sy, syaw are the same for the laser scan keyframe. wheel_scale is a correction factor on wheel
 distance: a scale error is systematic, so treating it as white noise makes the filter
 overconfident on long runs (found by the test campaign: NEES ~100 without it).
 
 Sources and how they enter:
   wheels + gyro   prediction (translation from wheels, rotation from the gyro)
   learned VO      relative update between clone and current pose (``update_vo``)
+  laser scans     relative update between scan keyframe and current pose (``update_scan``)
   GNSS            absolute x, y with a chi-square gate (``update_position``):
                   a jammed or spoofed fix that disagrees with odometry is rejected
   known marker    absolute x, y (surveyed point, cross-passage sign, entry gate)
@@ -28,7 +29,8 @@ import numpy as np
 
 from . import se2
 
-N = 8  # state size
+N = 11  # state size
+VO, SCAN = 4, 8  # first index of the two pose clones
 
 # chi-square 99 % quantiles, 2 and 3 degrees of freedom
 CHI2_99 = {2: 9.21, 3: 11.34}
@@ -62,8 +64,9 @@ class PlanarEKF:
         self.x = np.zeros(N)
         s = self.cfg.init_pose_sigma
         self.P = np.diag([s[0] ** 2, s[1] ** 2, s[2] ** 2, self.cfg.init_bias_sigma**2, 0, 0, 0,
-                          self.cfg.init_scale_sigma**2]).astype(float)
+                          self.cfg.init_scale_sigma**2, 0, 0, 0]).astype(float)
         self.clone()
+        self.clone(SCAN)
         self.distance = 0.0
 
     # -- state access ---------------------------------------------------------------------
@@ -87,13 +90,15 @@ class PlanarEKF:
         self.P[:, :3] = 0
         self.P[:3, :3] = np.diag(np.square(s))
         self.clone()
+        self.clone(SCAN)
 
-    def clone(self):
-        """Start a new VO interval: copy the current pose into the clone slots."""
-        self.x[4:7] = self.x[:3]
+    def clone(self, slot: int = VO):
+        """Start a new VO or scan interval: copy the current pose into that clone."""
+        i = slice(slot, slot + 3)
+        self.x[i] = self.x[:3]
         T = np.eye(N)
-        T[4:7, :] = 0
-        T[4:7, :3] = np.eye(3)
+        T[i, :] = 0
+        T[i, :3] = np.eye(3)
         self.P = T @ self.P @ T.T
 
     # -- prediction -----------------------------------------------------------------------
@@ -158,7 +163,17 @@ class PlanarEKF:
 
     def update_vo(self, delta: np.ndarray, cov: np.ndarray, restart: bool = True) -> UpdateResult:
         """Fuse a VO delta measured between the clone and now (in the clone's frame)."""
-        cpose, pose = self.x[4:7], self.x[:3]
+        res = self._update_relative(VO, delta, cov, self.cfg.vo_gate)
+        if restart:
+            self.clone()
+        return res
+
+    def update_scan(self, delta: np.ndarray, cov: np.ndarray) -> UpdateResult:
+        """Fuse a scan-matching delta measured between the scan clone and now. Always gated."""
+        return self._update_relative(SCAN, delta, cov, True)
+
+    def _update_relative(self, slot: int, delta: np.ndarray, cov: np.ndarray, gate: bool) -> UpdateResult:
+        cpose, pose = self.x[slot:slot + 3], self.x[:3]
         pred = se2.between(cpose, pose)
         th = cpose[2]
         cth, sth = math.cos(th), math.sin(th)
@@ -167,14 +182,11 @@ class PlanarEKF:
         dRt = np.array([[-sth, cth], [-cth, -sth]])
         H = np.zeros((3, N))
         H[0:2, 0:2] = Rt
-        H[0:2, 4:6] = -Rt
-        H[0:2, 6] = dRt @ d
+        H[0:2, slot:slot + 2] = -Rt
+        H[0:2, slot + 2] = dRt @ d
         H[2, 2] = 1.0
-        H[2, 6] = -1.0
-        res = self._update(np.asarray(delta, float) - pred, H, np.asarray(cov, float), self.cfg.vo_gate, (2,))
-        if restart:
-            self.clone()
-        return res
+        H[2, slot + 2] = -1.0
+        return self._update(np.asarray(delta, float) - pred, H, np.asarray(cov, float), gate, (2,))
 
     def hold_still(self, gyro_rate: float, dt: float, gyro_var: float = 0.0) -> UpdateResult:
         """Use instead of ``predict`` while the vehicle is known to stand still: the pose does not

@@ -9,6 +9,8 @@ Subscribes
   thermal_topic     sensor_msgs/Image       optional, L16 Kelvin/resolution or mono8
   fix_topic         geometry_msgs/PointStamped  optional absolute x, y in the map frame
                     (surveyed marker, GNSS already projected); chi-square gated
+  scan_topic        sensor_msgs/LaserScan   optional ("" disables): wheel-spin detection, and scan
+                    matching if scan_matching is true. Matching needs the TF base_frame -> scan frame
 Publishes
   ~/odometry        nav_msgs/Odometry       map-frame pose + 6x6 covariance (REP-105)
   ~/pose_world      geometry_msgs/PoseStamped  same pose shifted by (world_offset_x, _y), for
@@ -33,14 +35,17 @@ from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import Float32, String
-from tf2_ros import TransformBroadcaster
+from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
 from ariadne.odometry import OdometryConfig, OdometryCore
+from ariadne.scan_match import scan_to_points
 from ariadne.vo.pairing import FramePairer
 
 from .image_utils import image_to_array, to_vo_input
+from .scan_utils import to_base_frame
 
 
 def _yaw(q) -> float:
@@ -76,6 +81,7 @@ class AriadneOdometry(Node):
         p("thermal_min_k", 253.0)
         p("thermal_max_k", 333.0)
         p("scan_topic", "")  # optional 2-D range scan: enables wheel-spin / stall detection
+        p("scan_matching", True)  # also correct the pose from the walls seen in the scan
         g = lambda n: self.get_parameter(n).value  # noqa: E731
 
         self.core = OdometryCore(OdometryConfig(
@@ -101,7 +107,12 @@ class AriadneOdometry(Node):
 
         self.create_subscription(Odometry, g("wheel_odom_topic"), self.on_wheel, 20)
         self.create_subscription(Imu, g("imu_topic"), self.on_imu, qos_profile_sensor_data)
+        self.scan_mount = None  # (translation, quaternion) of the scanner on the robot, from TF
+        self.tf_buffer = None
         if g("scan_topic"):
+            if g("scan_matching"):
+                self.tf_buffer = Buffer()
+                self.tf_listener = TransformListener(self.tf_buffer, self)
             self.create_subscription(LaserScan, g("scan_topic"), self.on_scan, qos_profile_sensor_data)
         for kind in ("rgb", "depth", "thermal"):
             topic = g(f"{kind}_topic")
@@ -138,11 +149,28 @@ class AriadneOdometry(Node):
         a = msg.angle_min + msg.angle_increment * np.arange(len(r))
         r[(r < msg.range_min) | (r > msg.range_max)] = np.inf
         was = self.core.stall.stalled
-        now = self.core.on_scan(t, r, a)
+        now = self.core.on_scan(t, r, a, self.scan_points(msg.header.frame_id, r, a))
         if now and not was:
             self.get_logger().warn("wheel spin / stall detected: ignoring wheel odometry until the robot moves again")
         elif was and not now:
             self.get_logger().info("stall cleared")
+
+    def scan_points(self, frame: str, ranges, angles):
+        """The scan in the robot's base frame, or None while the scanner's mounting is unknown."""
+        if self.tf_buffer is None:
+            return None
+        if self.scan_mount is None:
+            base = self.get_parameter("base_frame").value
+            try:
+                tr = self.tf_buffer.lookup_transform(base, frame, Time()).transform
+            except TransformException as e:
+                self.get_logger().warn(f"no scan matching, scanner mounting unknown: {e}", throttle_duration_sec=10.0)
+                return None
+            q = tr.rotation
+            self.scan_mount = ((tr.translation.x, tr.translation.y, tr.translation.z), (q.x, q.y, q.z, q.w))
+            self.get_logger().info(f"scan matching on: {frame} is at x {tr.translation.x:.2f}, "
+                                   f"y {tr.translation.y:.2f} m in {base}")
+        return to_base_frame(scan_to_points(ranges, angles), *self.scan_mount)
 
     def on_image(self, kind: str, msg: Image):
         try:
@@ -230,6 +258,10 @@ class AriadneOdometry(Node):
             "rejected_fixes": self.core.rejected,
             "stalled": self.core.stall.stalled,
             "stall_events": self.core.stall.events,
+            "scan_updates": self.core.scan_updates,
+            "scan_slips": self.core.scan_slips,
+            "scan_rejected": self.core.scan_rejected,
+            "scan_note": self.core.scan_note,
             "gyro_bias_rad_s": round(float(self.ekf.x[3]), 5),
         })))
 

@@ -4,6 +4,7 @@
 # after building ros2/ariadne_ros and a nav2_msgs package.
 #   run_e2e.sh <out_dir> <seed> <env> <outbound_m> [max_std_m]
 # E2E_NAV2=1 drives home with the real Nav2 stack (nav2.launch.py) instead of the stand-in driver.
+# E2E_SCAN_MATCHING=false uses the scanner for stall detection only.
 # On a Mac: a RoboStack ros-jazzy environment, see docs/MACOS.md.
 # The laser scanner is on by default: stall detection and the stand-in driver need it. E2E_LIDAR= turns it off.
 set -u
@@ -65,6 +66,7 @@ ariadne_odometry:
     thermal_topic: ""
     fix_topic: $FIX_TOPIC
     scan_topic: $SCAN_TOPIC
+    scan_matching: ${E2E_SCAN_MATCHING:-true}
     vo_checkpoint: ""
     publish_tf: $PUBLISH_TF
     world_offset_x: 1.0
@@ -73,6 +75,10 @@ ros2 run ariadne_ros odometry --ros-args -r __node:=ariadne_odometry --params-fi
 PIDS="$PIDS $!"
 ros2 run ariadne_ros link_return --ros-args -r __node:=ariadne_return -p use_sim_time:=true \
   -p hold_s:=10.0 -p max_position_std_m:=$MAXSTD -p allow_return:=true > "$OUT/return.log" 2>&1 &
+PIDS="$PIDS $!"
+# the lidar sits 0.12 m ahead of and 0.49 m above base_link; the frame name is ros_gz_bridge's
+ros2 run tf2_ros static_transform_publisher --x 0.12 --z 0.59 --frame-id base_footprint \
+  --child-frame-id ugv/base_link/lidar > "$OUT/laser_tf.log" 2>&1 &
 PIDS="$PIDS $!"
 if [ -n "${E2E_NAV2:-}" ]; then
   ros2 launch "$HERE/nav2.launch.py" > "$OUT/nav2.log" 2>&1 &

@@ -79,7 +79,7 @@ unless the mission enables it.
 | `/imu` | sensor_msgs/Imu | in | gyro z used |
 | `/camera/image`, `/camera/depth_image`, `/thermal/image` | sensor_msgs/Image | in | any subset; thermal as 16-bit Kelvin |
 | `/ariadne/fix` | geometry_msgs/PointStamped | in | gated; `fix_is_gnss: false` for surveyed markers |
-| `/scan` | sensor_msgs/LaserScan | in | wheel-spin and stall detection |
+| `/scan` | sensor_msgs/LaserScan | in | wheel-spin and stall detection; scan matching, which needs TF `base_footprint` -> scanner |
 | `/ocu/heartbeat`, `/link/margin_db` | std_msgs/Header, Float32 | in | link state |
 | `~/odometry`, `~/pose_world` | nav_msgs/Odometry, PoseStamped | out | REP-105 frames |
 | `~/position_std`, `~/mode`, `~/health` | Float32, String, String (JSON) | out | |
@@ -136,6 +136,9 @@ filter state and a sky gate rejects GNSS deep underground (both fixed). Open:
   or depth scan that stops changing while the wheels turn) and stop trusting wheel
   distance while it lasts. In Gazebo the estimate ran 13–30 m away while the robot
   was wedged against a wall.
+- **AR-14: measure motion from the laser scans** and correct the pose when the wheels
+  are wrong, after a check against gyro and wheels. Done (`ariadne/scan_match.py`).
+  Open: slip in a straight tunnel, where the scans show no forward motion.
 - **AR-13 (new): return with Nav2 and a local costmap**, ideally teach-and-repeat
   on the scans recorded on the way in. The campaign's stand-in planner gets home
   in ≥ 94 % of 25 m missions but fails often beyond 50 m.

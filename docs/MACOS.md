@@ -17,6 +17,9 @@ E2E_NAV2=1 bash sim/gazebo_e2e/run_e2e.sh /tmp/e2e/run1 7 service_tunnel 30
 `E2E_NAV2=1` starts the Nav2 servers in `nav2.launch.py`; without it the stand-in driver is used. nav2_msgs
 is part of the environment, so `nav2_msgs_min` is not needed.
 
+`E2E_SCAN_MATCHING=false` switches the laser correction off, to compare. To test a change on the same sensor data,
+record `/odom /imu /scan /truth` with `ros2 bag record` and use `scripts/replay_bag.py`.
+
 ## Known messages
 
 - `Exception sending a multicast message: No route to host`: the Mac refused multicast, so Gazebo's programs

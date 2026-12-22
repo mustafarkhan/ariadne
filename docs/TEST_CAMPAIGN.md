@@ -166,10 +166,41 @@ run per scenario, return allowed up to a std of 3 m. Data: `results/gazebo_nav2/
 | sewer_pipe, seed 5 | 30.4 m | 0.62 m | 0.63 m |
 | reactor_building, seed 3 | 22.9 m | 3.12 m | held in place, std 3.38 m |
 
-The reactor building (1.87 m wide) is a localisation problem, not a planning one: the wheels slipped against a
-wall on the way in, before Nav2 had any part in it. With the limit raised to 6 m, Nav2 drove the whole way out,
+The reactor building (1.87 m wide) is a localisation problem, not a planning one. On the way in the robot slid
+along a wall at less than half its wheel speed. The stall detector took that for standing still, so the estimate
+stopped while the robot moved on. With the limit raised to 6 m, Nav2 drove the whole way out,
 but passed the entry and stopped 3.06 m from it, because the position was 3.6 m off. `check_e2e.py` counts a run
 that holds in place as a pass for "home within 3 m (if it returned)".
+
+### Laser scan matching (2026-12-22)
+
+`ariadne/scan_match.py` measures the motion between scans; `ariadne/odometry.py` checks it against wheels and gyro
+before it may correct the pose. Same missions, same 3 m limit, one run each. Data: `results/gazebo_laser/`.
+
+| Scenario | Error at link loss, wheels + gyro | With the laser | Std, wheels + gyro | With the laser | Ended from entry |
+|---|---|---|---|---|---|
+| service_tunnel, seed 7 | 0.24 m | 0.04 m | 1.02 m | 0.58 m | 0.92 m |
+| service_tunnel, seed 11 | 0.54 m | 0.38 m | 1.56 m | 0.84 m | 1.01 m |
+| service_tunnel, seed 23 | 0.61 m | 0.13 m | 1.53 m | 0.83 m | 0.98 m |
+| mine_collapse, seed 9 | 0.66 m | 0.20 m | 1.55 m | 0.84 m | 0.97 m |
+| sewer_pipe, seed 5 | 0.62 m | 0.60 m | 1.60 m | 1.60 m | 0.57 m |
+| reactor_building, seed 3 | 3.12 m, held in place | 0.90 m | 3.38 m | 0.63 m | 0.88 m |
+| reactor_building, seed 4 | 0.51 m | 0.08 m | 1.24 m | 0.64 m | 0.99 m |
+| reactor_building, seed 5 | 0.10 m | 0.03 m | 0.62 m | 0.35 m | 0.94 m |
+
+What the first version got wrong: it took a new keyframe every 0.25 m and believed the matches to a few
+millimetres. Gazebo's scanner has errors that travel with the robot and look like "no motion", so distances came
+out up to 20 % short where few walls face the direction of travel, and the reported std was too small (1.78 m error
+at a std of 0.69 m). Keyframes are now 1 m apart, and the match covariance includes such errors. The settings were
+chosen on a recording of service_tunnel 11 and then checked on three others (`scripts/replay_bag.py`).
+
+`python -m ariadne.bench.scan_drive` makes the wheels lie on purpose, 6 tunnels per case (`results/scan_drive.md`).
+In the bending environments (mine, reactor, rubble) an error of 6 to 9 m becomes 0.15 to 0.3 m.
+
+**What it cannot do:** between straight, parallel walls a scan looks the same all along the tunnel. Sewer, pipeline,
+metro and road tunnel gain almost nothing, and one service tunnel in six fails too. If the wheels slip there without
+touching a wall ahead, the error stays (6 to 9 m) and the reported std is far too small, as it was without the laser.
+Surveyed markers or vision are needed for that case.
 
 ## How to run
 
