@@ -1,0 +1,13 @@
+[workspace]
+name = "ariadne-gazebo"
+channels = ["https://prefix.dev/robostack-jazzy", "https://prefix.dev/conda-forge"]
+platforms = [{ name = "osx-latest", subdir = "osx-arm64", macos = "14" }]
+
+[dependencies]
+ros-jazzy-ros-base = "*"
+ros-jazzy-navigation2 = "*"
+ros-jazzy-nav2-bringup = "*"
+ros-jazzy-ros-gz = "*"
+colcon-common-extensions = "*"
+scipy = "*"
+pillow = "*"

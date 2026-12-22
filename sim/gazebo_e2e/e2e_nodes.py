@@ -328,7 +328,9 @@ def main():
     tunnel = json.load(open(f"{out}/tunnel.json"))
     rclpy.init()
     ex = MultiThreadedExecutor(num_threads=4)
-    nodes = [Operator(tunnel, outbound), NavStandIn(), Recorder(out, timeout_s)]
+    nodes = [Operator(tunnel, outbound), Recorder(out, timeout_s)]
+    if not os.environ.get("E2E_NAV2"):  # otherwise the real Nav2 serves navigate_to_pose
+        nodes.append(NavStandIn())
     if os.environ.get("E2E_SPOOF"):
         nodes.append(Spoofer(out))
     if os.environ.get("E2E_FRAMES"):

@@ -151,6 +151,26 @@ stopped within 1.1 m of the entry; seed 7 under GNSS spoofing too. The
 reactor building at 25 m (seed 3) wedged against a wall after about 6 m in
 both the old and the new code; the stall was detected and the robot was not sent back.
 
+### Gazebo with the real Nav2 (2026-12-22)
+
+Nav2 1.3 (NavFn planner, MPPI controller, collision monitor) in place of the stand-in driver, run natively on an
+Apple M2 (`docs/MACOS.md`). No prior map: both costmaps come from the laser scan, map -> odom from Ariadne. One
+run per scenario, return allowed up to a std of 3 m. Data: `results/gazebo_nav2/`.
+
+| Scenario | Distance from entry at link loss | Position error at link loss | Ended from entry |
+|---|---|---|---|
+| service_tunnel, seed 7 | 17.2 m (30 m driven) | 0.24 m | 0.98 m |
+| service_tunnel, seed 11 | 29.5 m | 0.54 m | 0.81 m |
+| service_tunnel, seed 23 | 28.7 m | 0.61 m | 0.85 m |
+| mine_collapse, seed 9 | 29.1 m | 0.66 m | 0.91 m |
+| sewer_pipe, seed 5 | 30.4 m | 0.62 m | 0.63 m |
+| reactor_building, seed 3 | 22.9 m | 3.12 m | held in place, std 3.38 m |
+
+The reactor building (1.87 m wide) is a localisation problem, not a planning one: the wheels slipped against a
+wall on the way in, before Nav2 had any part in it. With the limit raised to 6 m, Nav2 drove the whole way out,
+but passed the entry and stopped 3.06 m from it, because the position was 3.6 m off. `check_e2e.py` counts a run
+that holds in place as a pass for "home within 3 m (if it returned)".
+
 ## How to run
 
 ```bash
@@ -161,6 +181,7 @@ python scripts/check_campaign.py results/campaign/runs.csv
 # Gazebo (inside osrf/ros:jazzy-desktop-full, after colcon build of ros2/ariadne_ros
 # and nav2_msgs: apt ros-jazzy-nav2-msgs, or sim/gazebo_e2e/nav2_msgs_min offline)
 bash sim/gazebo_e2e/run_e2e.sh /tmp/e2e/run1 7 service_tunnel 30 3.0
+# add E2E_NAV2=1 for the real Nav2 (needs ros-jazzy-navigation2); on a Mac see docs/MACOS.md
 python3 sim/gazebo_e2e/check_e2e.py /tmp/e2e/*
 ```
 
