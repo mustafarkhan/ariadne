@@ -1,0 +1,39 @@
+{
+ "modes": [
+  [
+   2.84,
+   "NOMINAL: link up"
+  ],
+  [
+   67.92,
+   "STOPPING: link lost: stopping"
+  ],
+  [
+   68.1,
+   "HOLDING: holding for re-link"
+  ],
+  [
+   78.1,
+   "RETURNING: returning along breadcrumbs"
+  ],
+  [
+   132.5,
+   "HOLD_SAFE: reached return target, waiting for link"
+  ]
+ ],
+ "samples": 649,
+ "link_lost_t": 67.92,
+ "stop_time_s": 0.28000000000000114,
+ "error_at_link_loss_m": 1.1649148292568803,
+ "std_at_link_loss_m": 2.556309938430786,
+ "outbound_m": 25.252565624226662,
+ "final_dist_to_entry_m": 1.7977709329937694,
+ "final_error_m": 1.0504140078385005,
+ "returned": true,
+ "reached": true,
+ "checks": {
+  "R-07 stop within 1 s": true,
+  "holds before acting": true,
+  "home within 3 m (if it returned)": true
+ }
+}

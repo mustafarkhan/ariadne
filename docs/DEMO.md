@@ -41,8 +41,13 @@ heavy programs: Nav2, the physics and three cameras share the machine.
 ## What to say about the limits
 
 - Everything shown is simulation. No figure comes from a real robot yet.
-- In long, straight, smooth tunnels the laser cannot see forward movement. If the tracks slip there, the position can be
-  6 to 9 m off without the robot knowing ([TEST_CAMPAIGN.md](TEST_CAMPAIGN.md)). Those sites need surveyed markers or cameras.
+- In long, straight, smooth tunnels the laser cannot see forward movement. Sudden slip is noticed
+  from the accelerometer, but the lost distance usually cannot be measured there, so the robot holds when the link drops.
+  Slip that builds up over several seconds is still missed: 7 to 9 m off in simulation, without the robot knowing
+  ([TEST_CAMPAIGN.md](TEST_CAMPAIGN.md)). Those sites need surveyed markers or cameras.
+- The video and the replay page were recorded before slip detection was added. The live demo runs the version with it.
+- One blocked-track test, one run each: a hidden bar held the robot for 10 s while its tracks turned. With slip detection it
+  ended 1.8 m from the entry. Without it, 6.0 m away, and it reported that it was home.
 - The Gazebo missions go up to 30 m in, one run per mission. In the simplified campaign without laser correction,
   returns from beyond 50 m often failed.
 - The computer needs headroom. One mine take ran on an overloaded Mac: speed commands reached the robot about 4 s late and it

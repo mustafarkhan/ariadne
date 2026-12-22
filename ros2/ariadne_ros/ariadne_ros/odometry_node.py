@@ -3,7 +3,8 @@
 Subscribes
   wheel_odom_topic  nav_msgs/Odometry       wheel odometry: twist.linear.x, and twist.angular.z if the
                     gyro goes quiet; must be published at standstill too
-  imu_topic         sensor_msgs/Imu         angular_velocity.z
+  imu_topic         sensor_msgs/Imu         angular_velocity.z; linear_acceleration.x and
+                    angular_velocity.y for slip detection. The IMU must be aligned with the base frame
   rgb_topic         sensor_msgs/Image       optional ("" disables)
   depth_topic       sensor_msgs/Image       optional, 32FC1 metres or 16UC1 mm
   thermal_topic     sensor_msgs/Image       optional, L16 Kelvin/resolution or mono8
@@ -82,12 +83,16 @@ class AriadneOdometry(Node):
         p("thermal_max_k", 333.0)
         p("scan_topic", "")  # optional 2-D range scan: enables wheel-spin / stall detection
         p("scan_matching", True)  # also correct the pose from the walls seen in the scan
+        p("slip_detection", True)  # compare the IMU accelerometer with the wheels
+        p("unverified_sigma_share", 0.0)  # see OdometryConfig: above 0 holds sooner in straight tunnels
         g = lambda n: self.get_parameter(n).value  # noqa: E731
 
         self.core = OdometryCore(OdometryConfig(
             wheel_timeout_s=g("wheel_timeout_s"), imu_timeout_s=g("imu_timeout_s"),
             standstill_speed=g("standstill_speed"), standstill_rate=g("standstill_rate"),
-            gnss_max_depth_m=g("gnss_max_depth_m")))
+            gnss_max_depth_m=g("gnss_max_depth_m"),
+            unverified_sigma_share=g("unverified_sigma_share")))
+        self.slip_detection = g("slip_detection")
         self.ekf = self.core.ekf
         self.vo = None
         ck = g("vo_checkpoint")
@@ -141,7 +146,13 @@ class AriadneOdometry(Node):
 
     def on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        self.core.on_imu(self.now(), t, msg.angular_velocity.z)
+        # REP-145: a covariance starting with -1 means the sensor does not provide this quantity
+        accel = msg.linear_acceleration.x if (
+            self.slip_detection and msg.linear_acceleration_covariance[0] >= 0) else None
+        was = self.core.slip.slipping
+        self.core.on_imu(self.now(), t, msg.angular_velocity.z, accel, msg.angular_velocity.y)
+        if self.core.slip.slipping and not was:
+            self.get_logger().warn("wheels slip: position uncertainty grows until grip returns or a scan confirms them")
 
     def on_scan(self, msg: LaserScan):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -258,6 +269,9 @@ class AriadneOdometry(Node):
             "rejected_fixes": self.core.rejected,
             "stalled": self.core.stall.stalled,
             "stall_events": self.core.stall.events,
+            "slipping": self.core.slip.slipping,
+            "unverified_m": round(self.core.unverified_m, 1),
+            "slip_events": self.core.slip.events,
             "scan_updates": self.core.scan_updates,
             "scan_slips": self.core.scan_slips,
             "scan_rejected": self.core.scan_rejected,

@@ -66,12 +66,15 @@ distance.)
 
 ### Safety functions
 
+The depth check refuses satellite fixes only beyond 10 m (`gnss_max_depth_m`). Nearer the portal a slow spoofer
+can pass: in a Gazebo mission 4 of 125 fakes were accepted 8 to 10 m in and moved the position by about 0.3 m.
+
 | Check | Result |
 |---|---|
 | Jumping GNSS spoofer rejected | 400 / 400 |
 | Slow-walk spoofer rejected, with the new sky gate | 389 / 400 |
 | Slow-walk spoofer rejected, without it (old behaviour) | 13 / 400 |
-| Gazebo: stop after link loss (TREC-EOD R-07, ≤ 1 s) | 5 / 5, 0.2–0.3 s |
+| Gazebo: stop after link loss (TREC-EOD R-07, ≤ 1 s) | 5 / 5, 0.2–0.3 s after it is noticed, so up to 0.8 s after the cut (`link_lost_after_s` is 0.5 s) |
 | Gazebo: hold before acting | 5 / 5 |
 | Gazebo: holds safe when position std reaches 3 m | 5 / 5 |
 
@@ -198,9 +201,39 @@ chosen on a recording of service_tunnel 11 and then checked on three others (`sc
 In the bending environments (mine, reactor, rubble) an error of 6 to 9 m becomes 0.15 to 0.3 m.
 
 **What it cannot do:** between straight, parallel walls a scan looks the same all along the tunnel. Sewer, pipeline,
-metro and road tunnel gain almost nothing, and one service tunnel in six fails too. If the wheels slip there without
-touching a wall ahead, the error stays (6 to 9 m) and the reported std is far too small, as it was without the laser.
-Surveyed markers or vision are needed for that case.
+metro and road tunnel gain little, and one service tunnel in six can fail too. The next section makes the robot
+notice most of these cases. Measuring the distance there still needs surveyed markers or vision.
+
+### Wheel slip in straight tunnels (2026-12-22)
+
+`ariadne/slip.py` compares the accelerometer with the wheels. When the robot loses speed and the wheels do not,
+the position std grows along the tunnel until grip returns or a scan confirms the wheels.
+
+**Gazebo.** A 14 cm bar, too low for the laser, stops the robot 11 m into the sewer (seed 5) for 10 s while its
+wheels turn. One run each on a quiet machine (`results/gazebo_slip/`, `E2E_BAR=12`):
+
+| | Error at link loss | Std | Ended from entry |
+|---|---|---|---|
+| Without slip detection | 6.22 m | 1.64 m | 6.02 m, reported as home |
+| With slip detection | 1.16 m | 2.56 m | 1.80 m |
+
+The error itself shrinks because the larger std lets the scans at the next bend correct the distance.
+
+The eight missions above were repeated with this version: all home, 0.40 to 1.02 m from the entry, error at link loss
+0.08 to 0.67 m. The detector fired for a moment when the robot set off in all of them, which costs under 0.1 m of std;
+once more in service_tunnel 11 while driving; and during the real sliding in the reactor building.
+
+**Drive simulator** (`results/scan_drive.md`, 6 tunnels per case). In pipeline, sewer, metro and road tunnel the error
+after sudden slip is still 4 to 7 m (median), but the std is now 4 to 16 m, above the default 3 m limit, so a robot
+that loses the link holds. Runs with a std that was far too small: 47 of 48 before, 0 of 48 now.
+
+**Not caught: grip that fades over several seconds.** The accelerometer cannot tell that from a slope. 23 of 24
+straight-tunnel runs are still 7 to 9 m off with a std of about 1.9 m. `unverified_sigma_share: 0.15` covers it by
+distrusting all distance that no scan or fix has confirmed. The price is that the robot also holds after a longer
+healthy drive in a straight tunnel, so it is off by default. `unverified_m` in the health message shows the distance.
+
+**IMU requirement.** At 50 Hz the simulated IMU missed the collision, which lasted a few milliseconds. Use 200 Hz or
+more, or an IMU that filters before sampling, mounted in line with the base frame.
 
 ## How to run
 

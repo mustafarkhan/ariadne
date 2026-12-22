@@ -76,7 +76,7 @@ unless the mission enables it.
 | Topic / action | Type | Dir | Notes |
 |---|---|---|---|
 | `/odom` | nav_msgs/Odometry | in | wheel odometry, also at standstill; turn rate used if the gyro goes quiet |
-| `/imu` | sensor_msgs/Imu | in | gyro z used |
+| `/imu` | sensor_msgs/Imu | in | gyro z; accelerometer x and gyro y for slip detection, at 200 Hz or more and aligned with the base |
 | `/camera/image`, `/camera/depth_image`, `/thermal/image` | sensor_msgs/Image | in | any subset; thermal as 16-bit Kelvin |
 | `/ariadne/fix` | geometry_msgs/PointStamped | in | gated; `fix_is_gnss: false` for surveyed markers |
 | `/scan` | sensor_msgs/LaserScan | in | wheel-spin and stall detection; scan matching, which needs TF `base_footprint` -> scanner |
@@ -138,7 +138,9 @@ filter state and a sky gate rejects GNSS deep underground (both fixed). Open:
   was wedged against a wall.
 - **AR-14: measure motion from the laser scans** and correct the pose when the wheels
   are wrong, after a check against gyro and wheels. Done (`ariadne/scan_match.py`).
-  Open: slip in a straight tunnel, where the scans show no forward motion.
+- **AR-15: notice wheel slip where the scans show no forward motion**, from the accelerometer
+  (`ariadne/slip.py`). Done for sudden slip: the std grows and the robot holds. Open: grip that
+  fades over several seconds, and measuring the distance in a straight tunnel.
 - **AR-13 (new): return with Nav2 and a local costmap**, ideally teach-and-repeat
   on the scans recorded on the way in. The campaign's stand-in planner gets home
   in ≥ 94 % of 25 m missions but fails often beyond 50 m.

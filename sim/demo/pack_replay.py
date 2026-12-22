@@ -82,6 +82,8 @@ def table():
             continue
         rows.append({"env": world["env"], "seed": world["seed"], "returned": r["returned"] and r["modes"][-1][1].startswith("HOLD_SAFE"), **{k: r[k] for k in (
             "outbound_m", "stop_time_s", "error_at_link_loss_m", "final_dist_to_entry_m")}})
+    newest = [json.load(open(p)) for p in glob.glob(f"{REPO}/results/gazebo_slip/*/result.json") if "blocked" not in p]
+    newest = [sum(r["final_dist_to_entry_m"] <= 3 for r in newest), len(newest)]  # the same standard missions with slip detection
     n = {}
     with open(f"{REPO}/results/campaign_2026-12-22/runs.csv") as f:
         for r in csv.DictReader(f):
@@ -89,7 +91,7 @@ def table():
                 a = n.setdefault(r["fault"], [0, 0])
                 a[1] += 1
                 a[0] += str(r.get("spoof_rejected") or r.get("spoof_ok")).lower() in ("1", "true", "1.0")
-    return {"missions": rows, "spoof": n}
+    return {"missions": rows, "newest": newest, "spoof": n}
 
 
 def main():

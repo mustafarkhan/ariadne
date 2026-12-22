@@ -5,6 +5,9 @@
 #   run_e2e.sh <out_dir> <seed> <env> <outbound_m> [max_std_m]
 # E2E_NAV2=1 drives home with the real Nav2 stack (nav2.launch.py) instead of the stand-in driver.
 # E2E_SCAN_MATCHING=false uses the scanner for stall detection only.
+# E2E_BAR=12 blocks the robot 12 m in with a low bar the laser cannot see, for E2E_BAR_S=10 s: its wheels
+# spin in place. In a straight tunnel (sewer_pipe) only the accelerometer can notice.
+# E2E_SLIP_DETECTION=false turns that check off.
 # On a Mac: a RoboStack ros-jazzy environment, see docs/MACOS.md.
 # The laser scanner is on by default: stall detection and the stand-in driver need it. E2E_LIDAR= turns it off.
 set -u
@@ -41,7 +44,7 @@ if [ -n "${E2E_LIDAR-1}" ]; then
   CAM_BRIDGE="$CAM_BRIDGE /scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"; SCAN_TOPIC=/scan
 fi
 FIX_TOPIC='""'; [ -n "${E2E_SPOOF:-}" ] && FIX_TOPIC=/ariadne/fix
-python3 "$HERE/make_world.py" --seed "$SEED" --env "$ENV" --length $(python3 -c "print($OUTBOUND*1.5+20)") --out "$OUT" $VIDEO_ARGS
+python3 "$HERE/make_world.py" --seed "$SEED" --env "$ENV" --length $(python3 -c "print($OUTBOUND*1.5+20)") --out "$OUT" --bar "${E2E_BAR:-0}" $VIDEO_ARGS
 PUBLISH_TF=false; NAV_BRIDGE=""
 if [ -n "${E2E_NAV2:-}" ]; then
   PUBLISH_TF=true  # Ariadne supplies map -> odom, the wheel odometry odom -> base_footprint
@@ -69,6 +72,7 @@ ariadne_odometry:
     fix_topic: $FIX_TOPIC
     scan_topic: $SCAN_TOPIC
     scan_matching: ${E2E_SCAN_MATCHING:-true}
+    slip_detection: ${E2E_SLIP_DETECTION:-true}
     vo_checkpoint: ""
     publish_tf: $PUBLISH_TF
     world_offset_x: 1.0

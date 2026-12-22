@@ -416,10 +416,10 @@ def build(runs_dir):
         lay, d = layer_of(img)
         d.rectangle((0, 0, 620, H), fill=YE + (255,))
         text(d, (70, 330), f"{home} of {len(back)}", 104, INK, "Bold", "lm")
-        for j, s in enumerate(wrap(d, "drives home ended at the entry, on the final version of the software", 38, "SemiBold", 480)):
+        for j, s in enumerate(wrap(d, "drives home ended at the entry", 38, "SemiBold", 480)):
             text(d, (70, 440 + j * 50), s, 38, INK, "SemiBold", "lm")
-        for j, s in enumerate(wrap(d, "Gazebo simulation with the real Nav2 planner. Includes the missions in this video. The mine mission shown is not a drive home: the operator took over.", 26, "Medium", 480)):
-            text(d, (70, 930 + j * 36), s, 26, INK, "Medium", "lm")
+        for j, s in enumerate(wrap(d, f"Gazebo with the real Nav2 planner, recorded before slip detection was added. With it, {tab['newest'][0]} of {tab['newest'][1]} standard missions got home. The mine mission shown is not a drive home: the operator took over.", 26, "Medium", 480)):
+            text(d, (70, 800 + j * 36), s, 26, INK, "Medium", "lm")
         text(d, (700, 120), "Position error when the link was cut", 44, WHITE, "Bold", "lm")
         top = max(q["error_at_link_loss_m"] for q in ms)
         for j, q in enumerate(ms):
@@ -449,7 +449,7 @@ def build(runs_dir):
         return fn
     shots.append(card(points("What it cannot do yet", [
         ("Simulation only", f"Recorded in Gazebo. No figure comes from a real robot. One take on an overloaded computer, where commands arrived late and stopping took {slow:.1f} s, was discarded and filmed again."),
-        ("Slipping in straight tunnels", "Between smooth, parallel walls the laser cannot see forward movement. If the tracks slip there, the position can be 6 to 9 m off without the robot knowing. Those sites need markers or cameras."),
+        ("Slipping in straight tunnels", "Sudden slip is noticed, but between smooth, parallel walls the lost distance usually cannot be measured, so the robot holds. If grip fades slowly, the position can be 7 to 9 m off without the robot knowing."),
         ("Fake GNSS at the entrance", "Within 10 m of the entry, satellite fixes are still allowed. In one test, 4 of 125 fake fixes, moving slowly, got through there and shifted the position by 0.3 m."),
         ("Longer trips", "These missions go 20 to 30 m in. In simpler simulations without the laser correction, returns from beyond 50 m often failed."),
         ("Navigation only", "No target detection, no tracking, no link to any weapon.")]), 11.0))

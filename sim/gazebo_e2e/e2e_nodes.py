@@ -7,7 +7,7 @@ nav        a minimal NavigateToPose server standing in for Nav2 (pure pursuit on
 recorder   logs truth, estimate, mode and cmd_vel; when the mission ends writes result.json with
            the pass/fail checks.
 """
-import json, math, os, sys, time
+import json, math, os, subprocess, sys, time
 
 import numpy as np
 import rclpy
@@ -47,6 +47,7 @@ class Operator(Node):
         self.t0 = None
         self.k = 1
         self.done = False
+        self.bar_s = float(os.environ.get("E2E_BAR_S", 10)) if float(os.environ.get("E2E_BAR") or 0) else None
         self.create_subscription(Odometry, "/truth", self.on_truth, 10)
         self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 10)
         self.pub_hb = self.create_publisher(Header, "/ocu/heartbeat", 10)
@@ -77,6 +78,11 @@ class Operator(Node):
             self.prog = (now, self.travelled)
         elif not hasattr(self, "prog"):
             self.prog = prog
+        if self.bar_s is not None and now - self.prog[0] > self.bar_s:
+            self.bar_s = None
+            self.get_logger().warn(f"bar removed at {self.travelled:.1f} m (t={now:.1f})")
+            subprocess.Popen(["gz", "service", "-s", "/world/tunnel/remove", "--reqtype", "gz.msgs.Entity", "--reptype",
+                              "gz.msgs.Boolean", "--timeout", "3000", "--req", 'name: "bar" type: MODEL'])
         stuck = now - self.prog[0] > 30.0  # the operator got wedged: cut the link here anyway
         if self.travelled >= self.outbound or stuck:
             self.get_logger().warn(f"LINK LOST at {self.travelled:.1f} m (t={now:.1f})")

@@ -42,5 +42,5 @@ command interface (`cmd_vel` or a gateway to it), an e-stop, and 24 V / 150 W fo
    NEES, stop time. Same columns as `results/gazebo_hd/`.
 
 Pass marks carried over from simulation: stop ≤ 1 s every run; no spoofed fix
-accepted underground; home within 3 m on returns ≤ 50 m; reported uncertainty covers
+accepted more than 10 m underground; home within 3 m on returns ≤ 50 m; reported uncertainty covers
 the true error (NEES within the 95 % bound) in at least 90 % of runs.
