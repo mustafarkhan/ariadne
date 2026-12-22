@@ -27,7 +27,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, Imu, LaserScan
+from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Float32, Header, String
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -261,18 +261,23 @@ class Demo(Node):
                     q.put(s)
 
 
-class Cameras(Node):
-    """Latest JPEG of each camera for the console; every frame to disk if E2E_FRAMES is set."""
+class Cameras:
+    """Latest JPEG of each camera for the console; every frame to disk if E2E_FRAMES is set.
+
+    Reads the pictures from Gazebo's own transport. Through ROS most of the 6 MB HD pictures got lost on a busy
+    computer, and they took time away from the robot's own messages. Nothing on the robot uses these cameras."""
 
     def __init__(self, out, demo):
-        super().__init__("demo_cameras", parameter_overrides=SIM)
+        from gz.msgs10.image_pb2 import Image
+        from gz.transport13 import Node as GzNode
+        self.gz = GzNode()
         self.out, self.demo, self.save = out, demo, os.environ.get("E2E_FRAMES") == "1"
         self.jobs = queue.Queue(maxsize=60)
         self.dropped = 0
         for cam in ("cam_onboard", "cam_chase", "cam_hero"):
             if self.save:
                 os.makedirs(f"{out}/frames/{cam}", exist_ok=True)
-            self.create_subscription(Image, f"/{cam}", lambda m, c=cam: self.on_img(c, m), 5)
+            self.gz.subscribe(Image, f"/{cam}", lambda m, c=cam: self.on_img(c, m))
         for _ in range(3):
             threading.Thread(target=self.work, daemon=True).start()
 
@@ -290,8 +295,10 @@ class Cameras(Node):
             cam, m = self.jobs.get()
             im = PI.fromarray(np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, 3))
             if self.save:
-                t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
-                im.save(f"{self.out}/frames/{cam}/{t:09.2f}.jpg", quality=90)
+                t = m.header.stamp.sec + m.header.stamp.nsec * 1e-9
+                p = f"{self.out}/frames/{cam}/{t:09.2f}"
+                im.save(p + ".part", "JPEG", quality=90)
+                os.replace(p + ".part", p + ".jpg")  # never a half-written picture, even if the run ends now
             if self.demo.viewers:
                 b = io.BytesIO()
                 im.resize((960, 540), PI.BILINEAR).save(b, "JPEG", quality=75)
@@ -391,13 +398,15 @@ def main():
     cams = Cameras(out, demo)
     if os.environ.get("DEMO_PORT") != "0":
         serve(demo, int(os.environ.get("DEMO_PORT", "8765")))
-    ex, ex2 = MultiThreadedExecutor(num_threads=4), MultiThreadedExecutor(num_threads=2)
+    ex = MultiThreadedExecutor(num_threads=4)
     for n in (op, rec, demo):
         ex.add_node(n)
-    ex2.add_node(cams)
-    threading.Thread(target=ex2.spin, daemon=True).start()
     while rclpy.ok() and not STOP["flag"]:
         ex.spin_once(timeout_sec=0.1)
+    for _ in range(50):  # let the camera threads write what they still hold
+        if cams.jobs.empty():
+            break
+        time.sleep(0.1)
     print(f"camera frames dropped: {cams.dropped}", flush=True)
     os._exit(0)  # result.json is written; the web server and camera threads have nothing to save
 

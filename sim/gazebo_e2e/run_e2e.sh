@@ -33,6 +33,7 @@ if [ -n "${E2E_FRAMES:-}" ]; then
     CAM_BRIDGE="$CAM_BRIDGE /cam_hero@sensor_msgs/msg/Image[gz.msgs.Image"
     [ -n "${E2E_SHOWCASE:-}" ] && VIDEO_ARGS="$VIDEO_ARGS --showcase"
   fi
+  [ -n "${E2E_GZ_CAMS:-}" ] && CAM_BRIDGE=""  # E2E_NODES reads the cameras from Gazebo itself
 fi
 SCAN_TOPIC='""'
 if [ -n "${E2E_LIDAR-1}" ]; then

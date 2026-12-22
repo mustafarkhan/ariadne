@@ -15,7 +15,7 @@ case $M in  # seed, world, room to drive (m), safety limit (m), scripted buttons
 esac
 if pgrep -f "gz sim -s" > /dev/null; then echo "Gazebo is already running on this computer: one mission at a time"; exit 3; fi
 set -- $A
-export E2E_NAV2=1 E2E_HD=1 E2E_SHOWCASE=1 E2E_FRAME_DT=0.08 E2E_NODES="$HERE/demo_nodes.py" DEMO_LIMIT=$4
+export E2E_NAV2=1 E2E_GZ_CAMS=1 E2E_HD=1 E2E_SHOWCASE=1 E2E_FRAME_DT=0.08 E2E_NODES="$HERE/demo_nodes.py" DEMO_LIMIT=$4
 export E2E_FRAMES=console E2E_SPOOF=1 E2E_TIMEOUT=${E2E_TIMEOUT:-1800} DEMO_SCRIPT="[]"
 [ -n "${DEMO_FRAMES:-}" ] && export E2E_FRAMES=1
 [ -n "${DEMO_AUTO:-}" ] && export DEMO_SCRIPT="$S"

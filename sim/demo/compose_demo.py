@@ -90,6 +90,12 @@ class Run:
     def mode_t(self, mode, after=0.0):
         return next((r["t"] for r in self.rec if r["mode"] == mode and r["t"] > max(after, self.move)), None)
 
+    def bright(self, cam, a, b, dur):
+        """Start of the best-lit stretch of `dur` seconds between a and b: not every moment in a dark tunnel shows much."""
+        def light(t):
+            return float(np.asarray(self.frame(cam, t).convert("L").resize((64, 36))).mean())
+        return max(np.arange(a, max(b - dur, a + .1), 1.0), key=lambda t: min(light(t), light(t + dur / 2), light(t + dur)))
+
     def frame(self, cam, t):
         v = self.ft[cam]
         return Image.open(self.frames[cam][min(max(bisect.bisect_right(v, t) - 1, 0), len(v) - 1)])
@@ -199,6 +205,8 @@ def strip(img, run, t, speed=None):
     name, col = MODES.get(r["mode"], (r["mode"], WHITE))
     if r["mode"] == "NOMINAL" and not r["auto"]:
         name = "Operator in control"
+    if run.rec[-1]["rej"] == run.rec[-1]["sent"]:  # the robot reports refusals once a second: do not show that delay as a fix let through
+        r = {**r, "sent": max(r["rej"], 1) if r["sent"] else 0}
     cells = [("State", name, col, 430), ("Radio link", "Up" if r["link"] else "Lost", GREEN if r["link"] else RED, 220),
              ("Fake fixes refused", f"{r['rej']} of {r['sent']}" if r["sent"] else "none sent", WHITE, 280), ("Own uncertainty (1σ)", f"{r['std']:.2f} m", WHITE, 310),
              ("Real position error", f"{err:.2f} m", WHITE, 300), ("To entry", f"{math.hypot(*r['true'][:2]):.0f} m", WHITE, 190)]
@@ -325,7 +333,7 @@ def build(runs_dir):
         box(3, 1100, 260, 330, 510, "ariadne_return", "Watches the radio. Stops when the link drops, waits, then decides: drive home along the recorded trail, or hold.", True)
         arrow(4.4, [(1430, 515), (1530, 515)], "goals", 1478, 490)
         box(4.4, 1540, 260, 270, 510, "Nav2", "Plans the path and steers around walls. A collision monitor has the last word on speed.")
-        box(5.4, 1100, 850, 330, 120, "Operator's radio", f"Heartbeat, {hz.get('/ocu/heartbeat', 0):.0f} per second")
+        box(5.4, 1000, 850, 400, 120, "Operator's radio", f"Heartbeat, {hz.get('/ocu/heartbeat', 0):.0f} per second")
         arrow(5.4, [(1265, 850), (1265, 782)])
         arrow(6, [(1675, 770), (1675, 910), (1560, 910)], "", 0, 0)
         text(d, (1545, 910), "to tracks", 24, WHITE, "SemiBold", "rm", ease((lt - 3.6) / .4))
@@ -335,9 +343,9 @@ def build(runs_dir):
     # mission 1, in full
     c, ret, end = tun.cut, tun.mode_t("RETURNING", tun.cut), tun.end
     sp0 = next(r["t"] for r in tun.rec if r["spoof"])
-    back = (end - ret)
+    back, home = end - ret, tun.mode_t("HOLD_SAFE", ret)
     keys = [(0, tun.move - 1), (7, tun.move + 9), (7.01, sp0 - 1), (15, sp0 + 7), (22, c - 2), (28, c + 4), (32, ret - 1), (36, ret + 3),
-            (46, ret + 3 + min(20, back * .35)), (58, end)]
+            (46, ret + 3 + min(20, back * .35)), (55, home), (58, end)]
     stop = tun.stop
     rej, sent = tun.rec[-1]["rej"], tun.rec[-1]["sent"]
     caps = [(.4, 6.6, "The operator drives in. The robot maps the walls and keeps track of its own position."),
@@ -348,16 +356,17 @@ def build(runs_dir):
             (32.4, 36, "Nobody answers, and it is sure enough of its position. It turns for home."),
             (36.4, 45.6, "Nav2 plans each leg from the live laser scan. No map was loaded beforehand."),
             (46.4, 54, "It follows the trail it recorded on the way in."),
-            (54.4, 57.8, f"Stopped {tun.res['final_dist_to_entry_m']:.1f} m from the entry, waiting for its operator.")]
+            (55, 57.8, f"Stopped {tun.res['final_dist_to_entry_m']:.1f} m from the entry, waiting for its operator.")]
     shots.append(mission(tun, keys, caps, [(0, "chase"), (15, "onboard"), (22, "chase"), (32, "chase"), (36, "map"), (46, "chase"), (50, "front"), (53, "chase")]))
 
-    def follow(name, head, sub, caps_fn, speeds=(6, 7, 14)):
+    def follow(name, head, sub, caps_fn, speeds=(6, 7, 14), lead=14):
         r = R[name]
         rt, cc = r.mode_t("RETURNING", r.cut), r.cut
         a, b, z = speeds
+        t_in = r.bright("cam_chase", r.move + 3, cc, 3.5)
 
         def intro(lt, fi):
-            img = bg(r, "cam_chase", cc - 12 + lt, .15)
+            img = bg(r, "cam_chase", t_in + lt, .1)
             lay, d = layer_of(img)
             d.rectangle((0, H - 220, W, H), fill=YE + (255,))
             text(d, (110, H - 138), head, 76, INK, "Bold", "lm")
@@ -365,7 +374,8 @@ def build(runs_dir):
             text(d, (W - 28, 34), "Gazebo simulation", 22, WHITE, "SemiBold", "rm")
             return merge(img, lay)
         shots.append(card(intro, 3.5))
-        k = [(0, cc - 14), (a, cc - 1), (a + b, rt), (a + b + z, r.end)]
+        home = r.mode_t("HOLD_SAFE", rt)
+        k = [(0, cc - lead), (a, cc - 1), (a + b, rt)] + ([(a + b + z - 2.5, home)] if home else []) + [(a + b + z, r.end)]
         cp, cm = caps_fn(r, a, b, z)
         shots.append(mission(r, k, cp, cm))
 
@@ -374,24 +384,26 @@ def build(runs_dir):
             [(.4, a - .3, "The robot's own lamps are the only light. The laser does not need any."),
              (a + .2, a + b - .3, f"Link lost. Stopped in {r.stop:.1f} s, then waiting."),
              (a + b + .3, a + b + z * .55, "On the way home Nav2 threads the bends."),
-             (a + b + z * .6, a + b + z - .1, f"Back {r.res['final_dist_to_entry_m']:.1f} m from the entry. Position error at link loss: {r.res['error_at_link_loss_m']:.1f} m.")],
-            [(0, "onboard"), (a, "chase"), (a + b + 1, "map"), (a + b + z * .5, "chase")]))
+             (a + b + z - 3, a + b + z - .1, f"Stopped {r.res['final_dist_to_entry_m']:.1f} m from the entry. Position error at link loss: {r.res['error_at_link_loss_m']:.1f} m.")],
+            [(0, "chase"), (a, "chase"), (a + b + 1, "map"), (a + b + z * .5, "chase")]), lead=7)
     if "mine" in R:
         r = R["mine"]
         rs = next(q["t"] for q in r.rec if q["t"] > r.cut and q["link"])
         rt = r.mode_t("RETURNING", r.cut)
         f0 = 11 + 9 * (rs - rt) / (r.end - rt)
         follow("mine", "Mine drift", "What happens when the radio comes back.", lambda r, a, b, z: (
-            [(.4, a - .3, "Uneven rock walls, no light."), (a + .2, a + b - .3, "The link drops. The robot stops and waits."),
+            [(.4, a - .3, "Uneven rock walls, no light."), (a + .2, a + b - .3, f"The link drops. Stopped in {r.stop:.1f} s, then waiting."),
              (a + b + .3, f0 - .2, "It starts home on its own."),
              (f0 + .1, a + b + z - .1, "The link returns. The robot stops driving itself, and the operator has control again.")],
-            [(0, "chase"), (a, "onboard"), (a + b, "chase")]), (5, 6, 9))
+            [(0, "chase"), (a + b, "map"), (a + b + 4, "chase")]), (5, 6, 9))
     if "metro" in R:
         follow("metro", "Flooded metro", "A wide, dark tunnel with standing water.", lambda r, a, b, z: (
             [(.4, a - .3, "Few features for the laser, in a tunnel over 5 m wide."), (a + .2, a + b - .3, "Link lost, stopped, waiting."),
-             (a + b + .3, a + b + z - .1, f"Home again, {r.res['final_dist_to_entry_m']:.1f} m from the entry.")],
-            [(0, "chase"), (a, "front"), (a + b, "chase")]), (4, 4, 9))
+             (a + b + .3, a + b + z * .6, "It drives home past the standing water."),
+             (a + b + z - 2.4, a + b + z - .1, f"Home again, {r.res['final_dist_to_entry_m']:.1f} m from the entry.")],
+            [(0, "chase")]), (4, 4, 9))
 
+    slow = json.load(open(f"{HERE}/../../results/demo/mine_collapse_9_relink_overloaded/result.json"))["stop_after_cut_s"]
     ms = sorted(tab["missions"], key=lambda q: q["error_at_link_loss_m"])
     names = {"service_tunnel": "Service tunnel", "mine_collapse": "Mine drift", "sewer_pipe": "Sewer pipe", "reactor_building": "Reactor building",
              "flooded_metro": "Flooded metro"}
@@ -406,7 +418,7 @@ def build(runs_dir):
         text(d, (70, 330), f"{home} of {len(back)}", 104, INK, "Bold", "lm")
         for j, s in enumerate(wrap(d, "drives home ended at the entry, on the final version of the software", 38, "SemiBold", 480)):
             text(d, (70, 440 + j * 50), s, 38, INK, "SemiBold", "lm")
-        for j, s in enumerate(wrap(d, "Gazebo simulation with the real Nav2 planner. Includes the missions in this video.", 26, "Medium", 480)):
+        for j, s in enumerate(wrap(d, "Gazebo simulation with the real Nav2 planner. Includes the missions in this video. The mine mission shown is not a drive home: the operator took over.", 26, "Medium", 480)):
             text(d, (70, 930 + j * 36), s, 26, INK, "Medium", "lm")
         text(d, (700, 120), "Position error when the link was cut", 44, WHITE, "Bold", "lm")
         top = max(q["error_at_link_loss_m"] for q in ms)
@@ -424,7 +436,7 @@ def build(runs_dir):
             img = Image.new("RGB", (W, H), INK)
             lay, d = layer_of(img)
             text(d, (110, 130), head, 60, WHITE, "Bold", "lm")
-            y = 250
+            y = 235
             for k, (h1, h2) in enumerate(items):
                 a = ease((lt - .3 - k * .6) / .4)
                 d.line((110, y - 14, W - 110, y - 14), fill=(74, 85, 96, int(255 * a)), width=2)
@@ -432,11 +444,11 @@ def build(runs_dir):
                 ls = wrap(d, h2, 33, "Medium", 1130)
                 for j, s in enumerate(ls):
                     text(d, (680, y + 32 + j * 45), s, 33, (218, 224, 229), "Medium", "lm", a)
-                y += 45 * max(1, len(ls)) + 62
+                y += 45 * max(1, len(ls)) + 52
             return merge(img, lay)
         return fn
     shots.append(card(points("What it cannot do yet", [
-        ("Simulation only", "Everything in this video was recorded in Gazebo. No figure comes from a real robot."),
+        ("Simulation only", f"Recorded in Gazebo. No figure comes from a real robot. One take on an overloaded computer, where commands arrived late and stopping took {slow:.1f} s, was discarded and filmed again."),
         ("Slipping in straight tunnels", "Between smooth, parallel walls the laser cannot see forward movement. If the tracks slip there, the position can be 6 to 9 m off without the robot knowing. Those sites need markers or cameras."),
         ("Fake GNSS at the entrance", "Within 10 m of the entry, satellite fixes are still allowed. In one test, 4 of 125 fake fixes, moving slowly, got through there and shifted the position by 0.3 m."),
         ("Longer trips", "These missions go 20 to 30 m in. In simpler simulations without the laser correction, returns from beyond 50 m often failed."),

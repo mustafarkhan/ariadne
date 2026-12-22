@@ -20,7 +20,10 @@ LEAD = 3.0  # keep this many seconds before the robot first moves
 
 def video(run, cam, t0, t1, size, crf, dst):
     fr = [(float(os.path.basename(p)[:-4]), p) for p in sorted(glob.glob(f"{run}/frames/{cam}/*.jpg"))]
-    fr = [(t, p) for t, p in fr if t0 <= t <= t1]
+    fr = [(t, p) for t, p in fr if t0 <= t <= t1 and os.path.getsize(p)]
+    gap = max(b[0] - a[0] for a, b in zip(fr, fr[1:]))
+    if gap > 1.0:  # the computer fell behind: commands may have arrived late too, so the run is no evidence
+        sys.exit(f"{run}: {cam} has a {gap:.1f} s hole in its pictures. Film this mission again with nothing else running.")
     lst = f"{dst}.txt"
     with open(lst, "w") as f:  # real frame times, so the picture stays in step with the data
         for i, (t, p) in enumerate(fr):
@@ -75,7 +78,7 @@ def table():
     for p in sorted(glob.glob(f"{REPO}/results/gazebo_laser/*/result.json") + glob.glob(f"{REPO}/results/demo/*/result.json")):
         r, name = json.load(open(p)), os.path.basename(os.path.dirname(p))
         world = json.load(open(os.path.join(os.path.dirname(p), "tunnel.json")))
-        if name.startswith("wheels_only"):
+        if name.startswith("wheels_only") or name.endswith("_overloaded"):  # other software version; discarded take
             continue
         rows.append({"env": world["env"], "seed": world["seed"], "returned": r["returned"] and r["modes"][-1][1].startswith("HOLD_SAFE"), **{k: r[k] for k in (
             "outbound_m", "stop_time_s", "error_at_link_loss_m", "final_dist_to_entry_m")}})
@@ -93,7 +96,7 @@ def main():
     runs, site, names = sys.argv[1], sys.argv[2], sys.argv[3:]
     for d in ("data", "video"):
         os.makedirs(f"{site}/{d}", exist_ok=True)
-    with ThreadPoolExecutor(2) as ex:
+    with ThreadPoolExecutor(4) as ex:
         metas = list(ex.map(lambda m: pack(runs, site, m), names))
     json.dump({"runs": metas, **table()}, open(f"{site}/data/summary.json", "w"), indent=1)
     for f in ("console.js", "console.css", "replay/index.html"):

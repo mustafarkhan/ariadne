@@ -1,0 +1,41 @@
+{
+ "modes": [
+  [
+   3.48,
+   "NOMINAL: link up"
+  ],
+  [
+   53.22,
+   "STOPPING: link lost: stopping"
+  ],
+  [
+   57.41,
+   "HOLDING: holding for re-link"
+  ],
+  [
+   67.41,
+   "RETURNING: returning along breadcrumbs"
+  ],
+  [
+   85.7,
+   "NOMINAL: link up"
+  ]
+ ],
+ "samples": 443,
+ "link_lost_t": 53.22,
+ "stop_time_s": 4.039999999999999,
+ "error_at_link_loss_m": 0.026719142194391775,
+ "std_at_link_loss_m": 0.4706454277038574,
+ "outbound_m": 18.217408562502058,
+ "final_dist_to_entry_m": 17.65098174093344,
+ "final_error_m": 0.3888693958878153,
+ "returned": true,
+ "reached": false,
+ "checks": {
+  "R-07 stop within 1 s": false,
+  "holds before acting": true,
+  "home within 3 m (if it returned)": false
+ },
+ "stop_after_cut_s": 4.7,
+ "note": "Discarded take. The computer was overloaded: the robot carried out /cmd_vel about 4 s late (best match of commanded and actual turn rate) and the chase camera delivered 11 frames. The software sent zero speed in time."
+}

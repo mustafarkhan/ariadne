@@ -12,7 +12,7 @@ function makeConsole(root) {
       <div class="key">${LAYERS.map(l => `<label><input type="checkbox" data-l="${l[0]}" checked><i style="background:${l[2]}"></i>${l[1]}</label>`).join("")}</div></div>
     <div class="box wide steps">${STEPS.map(s => `<div data-m="${s[0]}">${s[1]}<small></small></div>`).join("")}</div>
     <div class="box wide nums">
-      <div><span>Radio link</span><b data-n="link"></b></div><div><span>Fake GNSS fixes refused</span><b data-n="rej"></b></div>
+      <div><span>Radio link</span><b data-n="link"></b></div><div><span>Fake GNSS refused (1 Hz)</span><b data-n="rej"></b></div>
       <div><span>Own uncertainty (1σ)</span><b data-n="std"></b><div class="bar"><i></i></div></div>
       <div><span>Real position error</span><b data-n="err"></b></div><div><span>Distance to entry</span><b data-n="home"></b></div>
       <div><span>Speed</span><b data-n="v"></b></div></div>

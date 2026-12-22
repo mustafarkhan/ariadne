@@ -45,6 +45,10 @@ heavy programs: Nav2, the physics and three cameras share the machine.
   6 to 9 m off without the robot knowing ([TEST_CAMPAIGN.md](TEST_CAMPAIGN.md)). Those sites need surveyed markers or cameras.
 - The Gazebo missions go up to 30 m in, one run per mission. In the simplified campaign without laser correction,
   returns from beyond 50 m often failed.
+- The computer needs headroom. One mine take ran on an overloaded Mac: speed commands reached the robot about 4 s late and it
+  stood still 4.7 s after the cut (`results/demo/mine_collapse_9_relink_overloaded`). We discarded the take and filmed it again.
+  Close other programs before a live demo. On a real robot the motor controller must also stop by itself when commands go stale.
+- Fake GNSS within 10 m of the entry can get through if it moves slowly: 4 of 125 fixes did in one test, shifting the position 0.3 m.
 - Do not claim certification, a field-proven product or a detection rate. There is none.
 - It is navigation only, with no interface to weapons.
 
