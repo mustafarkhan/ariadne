@@ -137,15 +137,19 @@ class PlanarEKF:
         self.distance += d
 
     # -- updates --------------------------------------------------------------------------
-    def _update(self, r: np.ndarray, H: np.ndarray, R: np.ndarray, gate: bool, angle_rows=()) -> UpdateResult:
+    def _update(self, r: np.ndarray, H: np.ndarray, R: np.ndarray, gate: bool, angle_rows=(),
+                frozen=()) -> UpdateResult:
         for i in angle_rows:
             r[i] = se2.wrap(r[i])
         S = H @ self.P @ H.T + R
         Si = np.linalg.inv(S)
         nis = float(r @ Si @ r)
+        if not math.isfinite(nis):  # NaN passes every comparison below and would destroy the state
+            return UpdateResult(False, nis)
         if gate and nis > CHI2_99.get(len(r), 11.34):
             return UpdateResult(False, nis)
         K = self.P @ H.T @ Si
+        K[list(frozen)] = 0.0  # states this measurement may not change; the Joseph form below stays valid
         self.x = self.x + K @ r
         self.x[2] = se2.wrap(self.x[2])
         I_KH = np.eye(N) - K @ H
@@ -172,19 +176,31 @@ class PlanarEKF:
             self.clone()
         return res
 
-    def update_standstill(self, gyro_rate: float, dt: float) -> UpdateResult:
+    def hold_still(self, gyro_rate: float, dt: float, gyro_var: float = 0.0) -> UpdateResult:
+        """Use instead of ``predict`` while the vehicle is known to stand still: the pose does not
+        change (integrating the gyro would add heading noise), only the bias is updated."""
+        self.P[3, 3] += (self.cfg.gyro_bias_walk**2) * dt
+        return self.update_standstill(gyro_rate, dt, gyro_var)
+
+    def update_standstill(self, gyro_rate: float, dt: float, gyro_var: float = 0.0) -> UpdateResult:
         """Zero-velocity update: while the vehicle is known to stand still, the gyro reads its bias.
 
         Used for the start-up calibration and again whenever the robot holds (e.g. after a
-        link loss), which resets most of the heading drift a cheap MEMS gyro builds up."""
+        link loss), which resets most of the heading drift a cheap MEMS gyro builds up.
+        gyro_var: measured sample variance; used when the gyro is noisier than the configured density."""
         H = np.zeros((1, N))
         H[0, 3] = 1.0
-        R = np.array([[self.cfg.gyro_noise_density**2 / dt]])
+        R = np.array([[max(self.cfg.gyro_noise_density**2 / dt, gyro_var)]])
         return self._update(np.array([gyro_rate - self.x[3]]), H, R, gate=False)
 
-    def update_position(self, xy: np.ndarray, cov: np.ndarray, gate: bool | None = None) -> UpdateResult:
-        """Absolute position fix (GNSS, surveyed marker, entry gate)."""
+    def update_position(self, xy: np.ndarray, cov: np.ndarray, gate: bool | None = None,
+                        position_only: bool = False) -> UpdateResult:
+        """Absolute position fix (GNSS, surveyed marker, entry gate).
+
+        position_only: for sources that can be spoofed. The fix may move x, y but not heading, gyro
+        bias or wheel scale: an error put into those keeps growing after the source is shut out."""
         H = np.zeros((2, N))
         H[0, 0] = H[1, 1] = 1.0
         g = self.cfg.gate_absolute if gate is None else gate
-        return self._update(np.asarray(xy, float) - self.x[:2], H, np.asarray(cov, float), g)
+        return self._update(np.asarray(xy, float) - self.x[:2], H, np.asarray(cov, float), g,
+                            frozen=(2, 3, 7) if position_only else ())

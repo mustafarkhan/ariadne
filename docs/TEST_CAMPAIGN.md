@@ -127,6 +127,30 @@ reached 3 m. One run ended 1.8 m from the entry.
    - **Rubble, reactor and flooded environments** are overconfident: the filter
      needs per-environment slip settings or online slip detection.
 
+## Re-run after the logic review (2026-12-22)
+
+Same 4,000 tunnels and seeds. Full tables: `results/campaign_2026-12-22/`. The tables above
+are the original v0.2 run.
+
+| | v0.2 | After the review |
+|---|---|---|
+| Median position error at link loss, no faults | 3.87 m | 3.84 m |
+| Runs with NEES above the 95 % bound, no faults (ideal 5 %) | 14.5 % | 10.9 % |
+| Same, slow-walk spoofer | 16.0 % | 8.0 % |
+| Return allowed at std ≤ 2 m, got home | 373 | 293 |
+| Return allowed at std ≤ 2 m, did not get home | 485 | 208 |
+| Got home, all runs (return forced) | 1,266 | 1,308 |
+
+GNSS fixes no longer change heading, gyro bias or wheel scale, so the filter stops claiming a
+precision it does not have. The robot therefore holds more often: fewer bad returns, but also
+80 fewer good ones at the 2 m limit. The campaign does not cover sensor silence, the stall
+detector or the ROS nodes; `tests/test_logic.py` and the Gazebo runs do.
+
+Gazebo, scanner on: service tunnel (seeds 7 and 11), mine and sewer at 30 m all drove home and
+stopped within 1.0 m of the entry, and seed 7 did so again under GNSS spoofing (1.1 m). The
+reactor building at 25 m (seed 3) wedged against a wall after about 6 m in
+both the old and the new code; the stall was detected and the robot was not sent back.
+
 ## How to run
 
 ```bash
@@ -148,8 +172,9 @@ python3 sim/gazebo_e2e/check_e2e.py /tmp/e2e/*
   safety gates in `scripts/check_campaign.py`: every jumping spoof rejected, ≥ 95 %
   of slow spoofs rejected, NEES honest in regular tunnels, short missions get home.
 - **Nightly and on demand:** full campaign (1,600 tunnels) and the Gazebo runs.
-  The Gazebo job is expected to fail on "home within 3 m" until the stall detector
-  and Nav2 return are in. That failure is deliberate and records the gap.
+  The Gazebo runs use the laser scanner, so stall detection is active. Before 2026-12-22
+  they ran without it, and one tunnel failed now and then because the robot pushed against
+  a wall unseen.
 
 ## Sources for the scenarios
 

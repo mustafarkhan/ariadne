@@ -1,7 +1,8 @@
 """Ariadne odometry node: wheels + gyro prediction, learned-VO updates, gated absolute fixes.
 
 Subscribes
-  wheel_odom_topic  nav_msgs/Odometry       wheel odometry (only twist.linear.x is used)
+  wheel_odom_topic  nav_msgs/Odometry       wheel odometry: twist.linear.x, and twist.angular.z if the
+                    gyro goes quiet; must be published at standstill too
   imu_topic         sensor_msgs/Imu         angular_velocity.z
   rgb_topic         sensor_msgs/Image       optional ("" disables)
   depth_topic       sensor_msgs/Image       optional, 32FC1 metres or 16UC1 mm
@@ -16,7 +17,8 @@ Publishes
   ~/health          std_msgs/String         JSON: modalities seen, VO rate, rejected fixes
   TF map -> odom    if publish_tf (replaces SLAM / ground-truth localisation)
 
-Standstill (|v| and |w| below thresholds for standstill_s) triggers a gyro-bias update.
+All decisions (sensor timeouts, standstill, stall, fix checks) are in ariadne.odometry, which has
+no ROS dependency and is unit-tested. Nothing is published until wheel odometry has been seen.
 """
 
 from __future__ import annotations
@@ -35,9 +37,8 @@ from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import Float32, String
 from tf2_ros import TransformBroadcaster
 
-from ariadne.fusion import FusionConfig, PlanarEKF
-from ariadne.plausibility import SkyGate
-from ariadne.stall import StallDetector
+from ariadne.odometry import OdometryConfig, OdometryCore
+from ariadne.vo.pairing import FramePairer
 
 from .image_utils import image_to_array, to_vo_input
 
@@ -69,13 +70,19 @@ class AriadneOdometry(Node):
         p("fix_is_gnss", True)  # false for surveyed markers, which are valid at any depth
         p("gnss_max_depth_m", 10.0)  # satellite fixes deeper than this are physically impossible
         p("standstill_speed", 0.01)
-        p("standstill_rate", 0.01)
+        p("standstill_rate", 0.03)  # largest mean gyro reading at rest still taken for bias
+        p("wheel_timeout_s", 0.5)
+        p("imu_timeout_s", 0.3)
         p("thermal_min_k", 253.0)
         p("thermal_max_k", 333.0)
         p("scan_topic", "")  # optional 2-D range scan: enables wheel-spin / stall detection
         g = lambda n: self.get_parameter(n).value  # noqa: E731
 
-        self.ekf = PlanarEKF(FusionConfig())
+        self.core = OdometryCore(OdometryConfig(
+            wheel_timeout_s=g("wheel_timeout_s"), imu_timeout_s=g("imu_timeout_s"),
+            standstill_speed=g("standstill_speed"), standstill_rate=g("standstill_rate"),
+            gnss_max_depth_m=g("gnss_max_depth_m")))
+        self.ekf = self.core.ekf
         self.vo = None
         ck = g("vo_checkpoint")
         if ck:
@@ -86,24 +93,14 @@ class AriadneOdometry(Node):
         else:
             self.get_logger().warn("no vo_checkpoint: running wheels + gyro only")
 
-        self.frames: dict[str, np.ndarray] = {}
-        self.prev_frames: dict[str, np.ndarray] | None = None
-        self.vo_acc = np.zeros(2)  # (gyro dyaw, wheel dist) since the last VO frame
-        self.last_imu_t = None
-        self.wheel_v = 0.0
+        self.frames = FramePairer()
         self.odom_pose = None  # latest wheel-odom pose (for the map->odom transform)
-        self.still_since = None
-        self.rejected = 0
-        self.sky = SkyGate(self.get_parameter("gnss_max_depth_m").value)
-        self.sky.set_entry(self.ekf.pose[:2])  # where the node starts = the portal
         self.vo_count = 0
         self.t0 = time.monotonic()
         self.thermal_range = (g("thermal_min_k"), g("thermal_max_k"))
 
         self.create_subscription(Odometry, g("wheel_odom_topic"), self.on_wheel, 20)
         self.create_subscription(Imu, g("imu_topic"), self.on_imu, qos_profile_sensor_data)
-        self.stall = StallDetector()
-        self.stall_dist = 0.0  # wheel distance claimed during the current stall
         if g("scan_topic"):
             self.create_subscription(LaserScan, g("scan_topic"), self.on_scan, qos_profile_sensor_data)
         for kind in ("rgb", "depth", "thermal"):
@@ -123,50 +120,25 @@ class AriadneOdometry(Node):
         self.create_timer(1.0, self.publish_health)
 
     # ---------------------------------------------------------------- inputs
+    def now(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def on_wheel(self, msg: Odometry):
-        self.wheel_v = msg.twist.twist.linear.x
+        self.core.on_wheel(self.now(), msg.twist.twist.linear.x, msg.twist.twist.angular.z)
         p = msg.pose.pose
         self.odom_pose = (p.position.x, p.position.y, _yaw(p.orientation))
 
     def on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        w = msg.angular_velocity.z
-        if self.last_imu_t is not None:
-            dt = t - self.last_imu_t
-            if 0 < dt < 0.5:
-                dist = self.wheel_v * dt
-                self.stall.add_wheel(dist)
-                if self.stall.stalled:
-                    # wheels are spinning without moving the robot: do not integrate them,
-                    # but admit that up to half of the claimed distance may be real motion we
-                    # cannot see. The std grows with the distance claimed during the stall, so a
-                    # long or mistaken stall drives the supervisor to HOLD_SAFE instead of
-                    # letting a frozen estimate steer the robot.
-                    self.ekf.predict(0.0, w, dt)
-                    d0 = self.stall_dist
-                    self.stall_dist += abs(dist)
-                    add = (0.5 * self.stall_dist) ** 2 - (0.5 * d0) ** 2
-                    self.ekf.P[0, 0] += add
-                    self.ekf.P[1, 1] += add
-                    dist = 0.0
-                else:
-                    self.stall_dist = 0.0
-                    self.ekf.predict(dist, w, dt)
-                self.vo_acc += (w * dt, dist)
-                still = abs(self.wheel_v) < self.get_parameter("standstill_speed").value and abs(w) < \
-                    self.get_parameter("standstill_rate").value
-                self.still_since = (self.still_since or t) if still else None
-                if self.still_since is not None and t - self.still_since > 1.0:
-                    self.ekf.update_standstill(w, dt)
-        self.last_imu_t = t
+        self.core.on_imu(self.now(), t, msg.angular_velocity.z)
 
     def on_scan(self, msg: LaserScan):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         r = np.asarray(msg.ranges, float)
         a = msg.angle_min + msg.angle_increment * np.arange(len(r))
         r[(r < msg.range_min) | (r > msg.range_max)] = np.inf
-        was = self.stall.stalled
-        now = self.stall.update_scan(t, r, a)
+        was = self.core.stall.stalled
+        now = self.core.on_scan(t, r, a)
         if now and not was:
             self.get_logger().warn("wheel spin / stall detected: ignoring wheel odometry until the robot moves again")
         elif was and not now:
@@ -175,42 +147,39 @@ class AriadneOdometry(Node):
     def on_image(self, kind: str, msg: Image):
         try:
             arr = image_to_array(msg.encoding, msg.height, msg.width, msg.step, msg.data, bool(msg.is_bigendian))
-            self.frames[kind] = to_vo_input(kind, arr, thermal_range_k=self.thermal_range)
+            self.frames.add(kind, to_vo_input(kind, arr, thermal_range_k=self.thermal_range))
         except ValueError as e:
             self.get_logger().warn(f"{kind}: {e}", throttle_duration_sec=10.0)
 
     def on_fix(self, msg: PointStamped):
-        s = self.get_parameter("fix_sigma").value
-        if self.get_parameter("fix_is_gnss").value and not self.sky.allow_gnss(self.ekf.pose[:2]):
-            self.rejected += 1
-            self.get_logger().warn("GNSS fix while deep underground: repeater or spoofer, ignored",
-                                   throttle_duration_sec=5.0)
-            return
-        r = self.ekf.update_position(np.array([msg.point.x, msg.point.y]), np.eye(2) * s * s)
+        g = lambda n: self.get_parameter(n).value  # noqa: E731
+        r, why = self.core.on_fix((msg.point.x, msg.point.y), g("fix_sigma"), g("fix_is_gnss"))
         if not r.accepted:
-            self.rejected += 1
-            self.get_logger().warn(f"absolute fix rejected (NIS {r.nis:.1f}): jammed, spoofed or wrong marker?")
+            self.get_logger().warn(f"absolute fix ignored: {why}", throttle_duration_sec=5.0)
 
     # ---------------------------------------------------------------- VO
     def vo_tick(self):
-        if self.vo is None or not self.frames:
+        if self.vo is None:
             self.ekf.clone()
-            self.vo_acc[:] = 0
+            self.core.vo_acc[:] = 0
             return
-        cur = dict(self.frames)
-        if self.prev_frames is not None:
-            common = set(cur) & set(self.prev_frames)
-            if common:
-                prior = np.array([self.vo_acc[0], self.vo_acc[1], 1.0, 1.0])
-                delta, cov = self.vo.step({k: self.prev_frames[k] for k in common}, {k: cur[k] for k in common}, prior)
-                r = self.ekf.update_vo(delta, cov)
-                self.vo_count += int(r.accepted)
+        pair = self.frames.take()
+        if pair is None:
+            return  # no new image: the interval stays open until one arrives
+        prev, cur = pair
+        if cur:
+            prior = np.array([self.core.vo_acc[0], self.core.vo_acc[1], 1.0, 1.0])
+            delta, cov = self.vo.step(prev, cur, prior)
+            self.vo_count += int(self.ekf.update_vo(delta, cov).accepted)
         self.ekf.clone()
-        self.prev_frames = cur
-        self.vo_acc[:] = 0
+        self.core.vo_acc[:] = 0
 
     # ---------------------------------------------------------------- outputs
     def publish(self):
+        self.core.tick(self.now())
+        if not self.core.ready:
+            self.get_logger().warn("waiting for wheel odometry", throttle_duration_sec=5.0)
+            return
         now = self.get_clock().now().to_msg()
         x, y, th = self.ekf.pose
         P = self.ekf.pose_cov
@@ -226,7 +195,8 @@ class AriadneOdometry(Node):
                 cov[a, b] = P[i, j]
         cov[2, 2] = cov[3, 3] = cov[4, 4] = 1e6  # z, roll, pitch not estimated
         o.pose.covariance = cov.flatten().tolist()
-        o.twist.twist.linear.x = float(self.wheel_v)
+        o.twist.twist.linear.x = float(self.core.wheel_v)
+        o.twist.twist.angular.z = float(self.core.yaw_rate)
         self.pub_odom.publish(o)
         w = PoseStamped()
         w.header.stamp, w.header.frame_id = now, "world"
@@ -251,13 +221,15 @@ class AriadneOdometry(Node):
     def publish_health(self):
         el = max(1e-3, time.monotonic() - self.t0)
         self.pub_health.publish(String(data=json.dumps({
-            "modalities": sorted(self.frames),
+            "wheels_ok": self.core.wheels_ok(self.now()),
+            "imu_ok": self.core.imu_ok(self.now()),
+            "modalities": self.frames.active,
             "vo_updates_per_s": round(self.vo_count / el, 2),
             "position_std_m": round(self.ekf.position_std, 3),
             "distance_m": round(self.ekf.distance, 1),
-            "rejected_fixes": self.rejected,
-            "stalled": self.stall.stalled,
-            "stall_events": self.stall.events,
+            "rejected_fixes": self.core.rejected,
+            "stalled": self.core.stall.stalled,
+            "stall_events": self.core.stall.events,
             "gyro_bias_rad_s": round(float(self.ekf.x[3]), 5),
         })))
 

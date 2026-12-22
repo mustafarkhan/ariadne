@@ -295,7 +295,8 @@ class Recorder(Node):
         self.finished = True
         R = np.array([r[:7] for r in self.rows], float)
         res = {"modes": self.modes, "samples": len(R)}
-        lost = next((t for t, m in self.modes if m.lower().startswith("stopping")), None)
+        # the last one: the nodes also start up in STOPPING, before the first heartbeat arrives
+        lost = next((t for t, m in reversed(self.modes) if m.lower().startswith("stopping")), None)
         if lost is not None:
             after = R[R[:, 0] >= lost]
             still = after[np.abs(after[:, 5]) < 0.02]

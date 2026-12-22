@@ -31,13 +31,14 @@ Verification methods: **T** test (automated), **S** simulation benchmark,
 |---|---|---|---|---|
 | AR-01 | Publish a 6-DoF `nav_msgs/Odometry` (planar state) with a covariance that reflects the real error, at ≥ 20 Hz | T, S | `odometry_node.py`, `fusion.py` | Built; covariance consistency measured in S |
 | AR-02 | Fuse wheel odometry, gyro and learned visual odometry from any subset of RGB, depth and thermal; keep running if a camera fails or is blinded | T, S | `vo/model.py` (masked fusion, modality dropout) | Built; S shows VO adds drift in v0.1, so off by default |
-| AR-03 | Estimate gyro bias at standstill (zero-velocity update) | T | `PlanarEKF.update_standstill` | Built, tested |
+| AR-03 | Estimate gyro bias at standstill (zero-velocity update), also with a noisy gyro or a bias up to 0.03 rad/s | T | `odometry.py`, `PlanarEKF.hold_still` | Built, tested |
 | AR-04 | Accept absolute fixes (surveyed marker, last good GNSS) only if they pass a chi-square gate at the 99 % level; reject spoofed fixes | T, S | `PlanarEKF.update_position` | Built; S: spoofed fix 40 m off |
 | AR-05 | Record a breadcrumb route (1 m spacing) and shorten it when the path loops back on itself | T | `breadcrumbs.py` | Built, tested |
 | AR-06 | On link loss (no heartbeat for 0.5 s or margin < 3 dB), command zero velocity and reach standstill within 1 s | T | `linkloss.py` | Built, tested. Maps to TREC-EOD R-07 |
 | AR-07 | Hold for a configured time (default 30 s); if the link returns, give control back | T | `linkloss.py` | Built, tested |
 | AR-08 | Drive back along the breadcrumbs only if return is allowed by the mission **and** position std ≤ a threshold (default 2 m); otherwise stay in a safe hold. Never continue the last command blind | T, S | `linkloss.py`, `return_node.py` | Built; S measures both outcomes |
-| AR-09 | Report health: VO rate, modalities in use, gate rejections, position std | I | `~/health` | Built |
+| AR-09 | Report health: sensors alive, VO rate, modalities in use, gate rejections, position std | I | `~/health` | Built |
+| AR-14 | A sensor, node or navigation server that goes quiet must not leave a confident pose or a moving robot behind: fall back or grow the std, and never return on it | T | `odometry.py`, `returning.py`, `return_node.py` | Built, tested |
 | AR-10 | Expose the pose on an NGVA data-model gateway (STANAG 4754) | I | not started | WP5 |
 | AR-11 | Run on an embedded GPU (Jetson Orin class) at ≥ 5 Hz VO with ≤ 15 W extra | F | not measured | WP4 |
 
@@ -50,7 +51,7 @@ unless the mission enables it.
 ```
  wheels ─┐                         ┌─ ~/odometry  (nav_msgs/Odometry + cov)
  IMU ────┼─► PlanarEKF ────────────┼─ ~/pose_world, ~/position_std, map→odom TF
- RGB  ─┐ │   (7 states, stochastic │
+ RGB  ─┐ │   (8 states, stochastic │
  depth ┼─┴► AnySensorVO ───────────┘
  thermal┘   (mean + variance)
  fix ──────► chi-square gate
@@ -74,13 +75,14 @@ unless the mission enables it.
 
 | Topic / action | Type | Dir | Notes |
 |---|---|---|---|
-| `/odom` | nav_msgs/Odometry | in | wheel odometry |
+| `/odom` | nav_msgs/Odometry | in | wheel odometry, also at standstill; turn rate used if the gyro goes quiet |
 | `/imu` | sensor_msgs/Imu | in | gyro z used |
 | `/camera/image`, `/camera/depth_image`, `/thermal/image` | sensor_msgs/Image | in | any subset; thermal as 16-bit Kelvin |
-| `/ariadne/fix` | geometry_msgs/PoseWithCovarianceStamped | in | gated |
+| `/ariadne/fix` | geometry_msgs/PointStamped | in | gated; `fix_is_gnss: false` for surveyed markers |
+| `/scan` | sensor_msgs/LaserScan | in | wheel-spin and stall detection |
 | `/ocu/heartbeat`, `/link/margin_db` | std_msgs/Header, Float32 | in | link state |
-| `~/odometry`, `~/pose_world` | nav_msgs/Odometry, PoseWithCovarianceStamped | out | REP-105 frames |
-| `~/position_std`, `~/mode`, `~/health` | Float32, String, DiagnosticArray | out | |
+| `~/odometry`, `~/pose_world` | nav_msgs/Odometry, PoseStamped | out | REP-105 frames |
+| `~/position_std`, `~/mode`, `~/health` | Float32, String, String (JSON) | out | |
 | `navigate_to_pose` | nav2_msgs/action | client | return legs |
 
 ## 5. Work packages
@@ -106,6 +108,14 @@ unless the mission enables it.
 - CI: pytest + bench smoke + `colcon build` in `ros:jazzy`.
 
 ## 7. Known limits and failure modes
+
+**Link state (AR-06).** Once a console heartbeat has been seen it must keep coming; a good
+radio margin does not replace it. A margin below the limit counts as link loss even while
+heartbeats arrive. Without any heartbeat, the margin alone decides.
+
+**Satellite depth check.** Depth is the larger of the fused estimate and a separate wheel +
+gyro position that no satellite fix can move. After a long mission its drift can keep GNSS
+refused at the portal; a surveyed marker there corrects it.
 
 **v0.1 benchmark finding (simulation):** the learned VO does not yet improve on
 wheels + a calibrated gyro and makes drift worse when fused (see README, Results).
@@ -142,8 +152,9 @@ filter state and a sky gate rejects GNSS deep underground (both fixed). Open:
 - **Long-term drift is unbounded** without absolute fixes. The safety rule exists
   because of this: if std exceeds the threshold, the robot holds rather than
   guessing its way back.
-- **Spoof gate** rejects fixes that disagree with the estimate; a slow-drift
-  spoofer that stays inside the gate is not detected.
+- **Spoof gate** rejects fixes that disagree with the estimate, and the depth check rejects
+  all satellite fixes more than 10 m in. Within the first 10 m a slow spoofer can still
+  shift the estimate by 2–3 m, but not the heading, gyro bias or wheel scale.
 - **Planar state.** Ramps and stairs are not modelled; multi-level buildings need
   a 3-D extension.
 
