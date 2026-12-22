@@ -3,6 +3,7 @@
 # ariadne_return + test nodes. Run inside a ROS 2 Jazzy image with Gazebo (osrf/ros:jazzy-desktop-full)
 # after building ros2/ariadne_ros and a nav2_msgs package.
 #   run_e2e.sh <out_dir> <seed> <env> <outbound_m> [max_std_m]
+# The laser scanner is on by default: stall detection and the stand-in driver need it. E2E_LIDAR= turns it off.
 set -u
 OUT=$1; SEED=$2; ENV=$3; OUTBOUND=$4; MAXSTD=${5:-3.0}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -24,7 +25,7 @@ if [ -n "${E2E_FRAMES:-}" ]; then
   fi
 fi
 SCAN_TOPIC='""'
-if [ -n "${E2E_LIDAR:-}" ]; then
+if [ -n "${E2E_LIDAR-1}" ]; then
   VIDEO_ARGS="$VIDEO_ARGS --lidar"; GZ_ARGS="--headless-rendering"; export LIBGL_ALWAYS_SOFTWARE=1
   CAM_BRIDGE="$CAM_BRIDGE /scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan"; SCAN_TOPIC=/scan
 fi

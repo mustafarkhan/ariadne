@@ -28,6 +28,9 @@ class StallConfig:
     max_ratio: float = 0.25  # observed approach / wheel distance below this = not moving
     hold_s: float = 0.6  # disagreement must persist this long
     release_s: float = 0.4
+    contact_m: float = 0.7  # nearer than this the robot may be touching the obstacle
+    max_yaw_rad: float = 0.03  # farther out, more rotation than this within a window: no verdict
+    window_s: float = 1.0  # longest time over which wheel distance is collected before judging
 
 
 class StallDetector:
@@ -35,14 +38,17 @@ class StallDetector:
         self.cfg = cfg or StallConfig()
         self.prev = None  # (t, front_range)
         self.wheel_acc = 0.0
+        self.yaw_acc = 0.0
         self.bad_since = None
+        self.last_bad = 0.0
         self.good_since = None
         self.stalled = False
         self.events = 0
 
-    def add_wheel(self, dist: float) -> None:
-        """Signed wheel distance since the last call (m)."""
+    def add_wheel(self, dist: float, dyaw: float = 0.0) -> None:
+        """Signed wheel distance (m) and gyro rotation (rad) since the last call."""
         self.wheel_acc += dist
+        self.yaw_acc += dyaw
 
     @staticmethod
     def front_range(ranges: np.ndarray, angles: np.ndarray, half_width: float) -> float:
@@ -60,23 +66,35 @@ class StallDetector:
         fr = self.front_range(ranges, angles, c.corridor_half_width)
         if self.prev is None:
             self.prev = (t, fr)
-            self.wheel_acc = 0.0
+            self.wheel_acc = self.yaw_acc = 0.0
             return self.stalled
         t0, fr0 = self.prev
         wheel = self.wheel_acc
-        decided = None
-        if np.isfinite(fr) and np.isfinite(fr0) and min(fr, fr0) < c.near_m and wheel > c.min_wheel_m:
-            approach = fr0 - fr
-            decided = approach < c.max_ratio * wheel  # wheels say forward, the wall did not come closer
-        elif abs(wheel) <= c.min_wheel_m / 2:
-            decided = False  # not driving: nothing to contradict
-        elif wheel > c.min_wheel_m and not (np.isfinite(fr) and fr < c.near_m) and not (np.isfinite(fr0) and fr0 < c.near_m):
-            # driving with nothing close in the swept path: a wedge needs something to be wedged
-            # against, so the stall cannot persist (it froze the estimate in open space otherwise)
+        near = min(fr, fr0) < c.near_m
+        decided = None  # None: this window says nothing either way
+        if abs(wheel) > c.min_wheel_m:
+            if np.isfinite(fr) and np.isfinite(fr0) and near:
+                approach = (fr0 - fr) * np.sign(wheel)  # reversing: the wall ahead must recede
+                turning = abs(self.yaw_acc) > c.max_yaw_rad
+                if approach >= c.max_ratio * abs(wheel):
+                    decided = False
+                elif min(fr, fr0) < c.contact_m or not turning:
+                    decided = True  # wheels claim motion the scan does not show
+                # else: rounding a bend. Rotation changes the range by itself, and the wall is too
+                # far to be wedged against. (Close up, a wedged robot often pivots: still a stall.)
+            elif not near:
+                # driving with nothing close in the swept path: a wedge needs something to be wedged
+                # against, so the stall cannot persist (it froze the estimate in open space otherwise)
+                decided = False
+        elif abs(wheel) <= c.min_wheel_m / 2 and t - t0 > c.window_s:
+            # a whole window without wheel motion: nothing to contradict. Judging this on a single
+            # scan interval would hide every stall below 0.25 m/s at 10 Hz.
             decided = False
         if decided is True:
             self.good_since = None
-            self.bad_since = self.bad_since if self.bad_since is not None else t0
+            if self.bad_since is None or t0 - self.last_bad > c.window_s:  # old evidence does not count
+                self.bad_since = t0
+            self.last_bad = t
             if not self.stalled and t - self.bad_since >= c.hold_s:
                 self.stalled = True
                 self.events += 1
@@ -86,7 +104,7 @@ class StallDetector:
             if self.stalled and t - self.good_since >= c.release_s:
                 self.stalled = False
         # only advance the reference when the wheels have moved enough to judge (or time passed)
-        if abs(wheel) > c.min_wheel_m or t - t0 > 1.0:
+        if abs(wheel) > c.min_wheel_m or t - t0 > c.window_s:
             self.prev = (t, fr)
-            self.wheel_acc = 0.0
+            self.wheel_acc = self.yaw_acc = 0.0
         return self.stalled

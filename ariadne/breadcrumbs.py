@@ -31,6 +31,15 @@ class Breadcrumbs:
             return True
         return False
 
+    def rejoin(self, remaining: list[np.ndarray], pose: np.ndarray) -> None:
+        """A return was interrupted: forget the part of the trail already driven back over.
+
+        ``remaining`` is the rest of the return route, entry last. Otherwise the next return
+        would start by driving to the old far end again."""
+        if remaining:
+            self.crumbs = [np.asarray(p[:2], float) for p in reversed(remaining)]
+        self.add(pose)
+
     @property
     def entry(self) -> np.ndarray | None:
         return self.crumbs[0] if self.crumbs else None

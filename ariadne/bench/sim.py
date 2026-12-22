@@ -137,13 +137,16 @@ def run_mission(seed: int, condition: str, vo=None, config_name: str = "wheel+gy
             wheel += abs(true_delta[0]) * sb[2]  # tracks spin on mud or rubble: wheels over-report
         gyro_rate = true_delta[2] / rc.dt + gyro_bias + rng.normal(0, motion.gyro_white / math.sqrt(rc.dt))
         gyro_ok = rc.gyro_fail_at_m is None or fault["travelled"] < rc.gyro_fail_at_m
-        if gyro_ok:
+        still = gyro_ok and abs(true_delta[0]) < 1e-6 and abs(true_delta[2]) < 1e-6 and wheel_override is None
+        if still:
+            ekf.hold_still(gyro_rate, rc.dt)
+            wheel = 0.0
+        elif gyro_ok:
             ekf.predict(wheel, gyro_rate, rc.dt)
         else:  # track-differential yaw: skid makes it poor on turns
-            yr = true_delta[2] / rc.dt * (1 + track_yaw_err) + rng.normal(0, 0.05)
+            gyro_rate = yr = true_delta[2] / rc.dt * (1 + track_yaw_err) + rng.normal(0, 0.05)
             ekf.predict(wheel, yr, rc.dt, gyro_ok=False, yaw_rate_sigma=0.15 * abs(yr) + 0.05)
-        if gyro_ok and abs(true_delta[0]) < 1e-6 and abs(true_delta[2]) < 1e-6:  # standing still
-            ekf.update_standstill(gyro_rate, rc.dt)
+        sky.propagate(wheel, 0.0 if still else gyro_rate - (ekf.x[3] if gyro_ok else 0.0), rc.dt)
         if vo is not None:
             cur = render(world, truth, cam, condition, render_rng)
             prior = np.array([gyro_rate * rc.dt, wheel, 1.0, 1.0])
@@ -173,14 +176,14 @@ def run_mission(seed: int, condition: str, vo=None, config_name: str = "wheel+gy
         fault["travelled"] = travelled
         sense_and_fuse(td)
         if travelled <= rc.gnss_portal_m:
-            ekf.update_position(truth[:2] + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2)
+            ekf.update_position(truth[:2] + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2, position_only=True)
         if rc.spoof_on and rc.spoof_mode == "jump" and not spoof_done and travelled >= rc.spoof_at_m:
             spoof_done = True
             fake = truth[:2] + np.array([rc.spoof_offset_m, 0.0])
             if rc.sky_gate and not sky.allow_gnss(ekf.pose[:2]):
                 spoof_rejected = True
             else:
-                spoof_rejected = not ekf.update_position(fake, np.eye(2) * rc.gnss_sigma**2).accepted
+                spoof_rejected = not ekf.update_position(fake, np.eye(2) * rc.gnss_sigma**2, position_only=True).accepted
         if rc.spoof_on and rc.spoof_mode == "drift" and rc.spoof_at_m - 20 <= travelled < rc.spoof_at_m + 20:
             # a spoofer that captures the receiver with a good fix, then walks it away slowly
             k = int(round(t / rc.dt))
@@ -190,7 +193,7 @@ def run_mission(seed: int, condition: str, vo=None, config_name: str = "wheel+gy
                 if rc.sky_gate and not sky.allow_gnss(ekf.pose[:2]):
                     acc = False
                 else:
-                    acc = ekf.update_position(fake + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2).accepted
+                    acc = ekf.update_position(fake + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2, position_only=True).accepted
                 spoof_rejected = spoof_rejected and not (acc and t_sp > 5)
         if crumbs.add(ekf.pose) and true_entry is None:
             true_entry = truth[:2].copy()
@@ -215,7 +218,9 @@ def run_mission(seed: int, condition: str, vo=None, config_name: str = "wheel+gy
     returned, reason = 0.0, ""
     reached = False
     v_now = rc.speed
-    while returned < rc.max_return_m_factor * rc.outbound_m:
+    # the time limit ends a run that turns on the spot for ever: that adds no distance
+    t_end = t + rc.hold_s + 10 * rc.max_return_m_factor * rc.outbound_m / rc.speed
+    while returned < rc.max_return_m_factor * rc.outbound_m and t < t_end:
         dist_entry = math.dist(ekf.pose[:2], crumbs.entry)
         cmd = sup.step(t, v_now, ekf.position_std, dist_entry)
         if cmd.mode == Mode.HOLD_SAFE:
@@ -258,7 +263,7 @@ def run_mission(seed: int, condition: str, vo=None, config_name: str = "wheel+gy
         sense_and_fuse(td)
         # out of the portal: the sky is visible again and GNSS returns (gated like any fix)
         if rc.gnss_outside and _outside(world, truth[:2]) and int(round(t / rc.dt)) % 5 == 0:
-            ekf.update_position(truth[:2] + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2)
+            ekf.update_position(truth[:2] + rng.normal(0, rc.gnss_sigma, 2), np.eye(2) * rc.gnss_sigma**2, position_only=True)
         t += rc.dt
         min_clear = min(min_clear, world.dist_to_walls(truth[:2]) - ROBOT_RADIUS)
         if keep_track:

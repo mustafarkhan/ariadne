@@ -20,5 +20,9 @@ dev = ["pytest>=7", "torch>=2.1", "matplotlib>=3.7"]
 ariadne-bench = "ariadne.bench.run:main"
 ariadne-train = "ariadne.vo.train:main"
 
+[tool.pytest.ini_options]
+testpaths = ["tests", "ros2/ariadne_ros/test"]
+pythonpath = [".", "ros2/ariadne_ros"]
+
 [tool.setuptools.packages.find]
 include = ["ariadne*"]

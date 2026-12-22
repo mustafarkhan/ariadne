@@ -13,11 +13,17 @@ States
   HOLDING      stopped, waiting for the link (``hold_s``)
   RETURNING    driving back along breadcrumbs (only if allowed and the pose is healthy)
   HOLD_SAFE    stopped for good: pose too uncertain, return finished without link, or not allowed
+The link is judged on two signals. Once a console heartbeat has been seen, it must keep coming: a
+healthy radio does not prove that somebody is in control. A radio margin reported as too low also
+counts as a lost link. Without any heartbeat, a good margin alone keeps the link up.
+An unknown position (std NaN or infinite) counts as too uncertain.
+
 Link back at any point -> NOMINAL (the operator takes over; nothing resumes on its own).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 
@@ -39,6 +45,7 @@ class LinkLossConfig:
     allow_return: bool = True  # operator/mission setting; False = R-07 behaviour only
     max_position_std_m: float = 2.0  # never drive back with a worse position estimate
     return_tolerance_m: float = 1.0
+    low_margin_memory_s: float = 2.0  # a low-margin report counts for this long
 
 
 @dataclass
@@ -56,15 +63,38 @@ class LinkLossSupervisor:
         self.t_lost: float | None = None
         self.t_stopped: float | None = None
         self.last_heartbeat: float | None = None
-        self.stop_violation = False  # set if standstill took longer than the deadline
+        self.last_margin_ok: float | None = None
+        self.last_margin_low: float | None = None
+        self.stop_violation = False  # set once standstill is overdue
 
     def heartbeat(self, t: float):
         self.last_heartbeat = t
 
+    def margin(self, t: float, ok: bool):
+        """Radio margin report: ok = at or above the required margin."""
+        if ok:
+            self.last_margin_ok, self.last_margin_low = t, None
+        else:
+            self.last_margin_low = t
+
+    def link_up(self, t: float) -> bool:
+        c = self.cfg
+        if self.last_margin_low is not None and t - self.last_margin_low <= c.low_margin_memory_s:
+            return False
+        seen = self.last_heartbeat if self.last_heartbeat is not None else self.last_margin_ok
+        return seen is not None and t - seen <= c.link_lost_after_s
+
+    def abort_return(self, reason: str) -> Command | None:
+        """The route cannot be driven: hold for good instead of trying for ever."""
+        if self.mode != Mode.RETURNING:
+            return None
+        self.mode = Mode.HOLD_SAFE
+        return Command(Mode.HOLD_SAFE, True, False, reason)
+
     def step(self, t: float, speed: float, position_std: float, dist_to_target: float | None) -> Command:
         c = self.cfg
-        link_up = self.last_heartbeat is not None and (t - self.last_heartbeat) <= c.link_lost_after_s
-        if link_up:
+        pose_ok = math.isfinite(position_std) and position_std <= c.max_position_std_m
+        if self.link_up(t):
             if self.mode != Mode.NOMINAL:
                 self.mode, self.t_lost, self.t_stopped = Mode.NOMINAL, None, None
             return Command(Mode.NOMINAL, False, False, "link up")
@@ -72,24 +102,26 @@ class LinkLossSupervisor:
         if self.mode == Mode.NOMINAL:
             self.mode, self.t_lost = Mode.STOPPING, t
         if self.mode == Mode.STOPPING:
+            overdue = t - self.t_lost > c.stop_deadline_s
+            if overdue and (self.last_heartbeat is not None or self.last_margin_ok is not None):
+                self.stop_violation = True  # not at start-up, before there was any link to lose
             if abs(speed) <= c.standstill_speed:
                 self.mode, self.t_stopped = Mode.HOLDING, t
-                if t - self.t_lost > c.stop_deadline_s:
-                    self.stop_violation = True
             else:
-                return Command(Mode.STOPPING, True, False, "link lost: stopping")
+                return Command(Mode.STOPPING, True, False,
+                               "link lost: standstill overdue or not confirmed" if overdue else "link lost: stopping")
         if self.mode == Mode.HOLDING:
             if t - self.t_stopped < c.hold_s:
                 return Command(Mode.HOLDING, True, False, "holding for re-link")
             if not c.allow_return:
                 self.mode = Mode.HOLD_SAFE
-            elif position_std > c.max_position_std_m:
+            elif not pose_ok:
                 self.mode = Mode.HOLD_SAFE
                 return Command(Mode.HOLD_SAFE, True, False, f"position too uncertain ({position_std:.2f} m)")
             else:
                 self.mode = Mode.RETURNING
         if self.mode == Mode.RETURNING:
-            if position_std > c.max_position_std_m:
+            if not pose_ok:
                 self.mode = Mode.HOLD_SAFE
                 return Command(Mode.HOLD_SAFE, True, False, f"position too uncertain ({position_std:.2f} m)")
             if dist_to_target is not None and dist_to_target <= c.return_tolerance_m:

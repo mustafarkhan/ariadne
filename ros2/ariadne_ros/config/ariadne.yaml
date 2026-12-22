@@ -7,6 +7,8 @@ ariadne_odometry:
     depth_topic: /camera/depth_image   # needs the RGB-D camera (see integrations/trec-sar)
     thermal_topic: /thermal/image
     fix_topic: /ariadne/fix            # surveyed markers / projected GNSS, chi-square gated
+    fix_is_gnss: true                  # false if fix_topic carries surveyed markers
+    scan_topic: /scan                  # 2-D range scan for wheel-spin detection; "" = off
     vo_checkpoint: ""                  # path to runs/vo.pt; empty = wheels + gyro only
     vo_rate_hz: 5.0
     publish_tf: true                   # map -> odom; do not run SLAM or gt_localizer as well
@@ -18,3 +20,4 @@ ariadne_return:
     hold_s: 30.0
     allow_return: true
     max_position_std_m: 2.0
+    odometry_timeout_s: 1.0            # no odometry for this long: stop on link loss, never return
