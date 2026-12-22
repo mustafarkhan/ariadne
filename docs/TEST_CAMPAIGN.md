@@ -147,7 +147,7 @@ precision it does not have. The robot therefore holds more often: fewer bad retu
 detector or the ROS nodes; `tests/test_logic.py` and the Gazebo runs do.
 
 Gazebo, scanner on: service tunnel (seeds 7 and 11), mine and sewer at 30 m all drove home and
-stopped within 1.0 m of the entry, and seed 7 did so again under GNSS spoofing (1.1 m). The
+stopped within 1.1 m of the entry; seed 7 under GNSS spoofing too. The
 reactor building at 25 m (seed 3) wedged against a wall after about 6 m in
 both the old and the new code; the stall was detected and the robot was not sent back.
 
