@@ -30,7 +30,7 @@ def read(path):
         m = deserialize_message(data, types[topic])
         s = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
         if topic == "/imu":
-            out.append((topic, s, m.angular_velocity.z))
+            out.append((topic, s, (m.angular_velocity.z, m.linear_acceleration.x, m.angular_velocity.y)))
         elif topic == "/scan":
             r = np.asarray(m.ranges, float)
             r[(r < m.range_min) | (r > m.range_max)] = np.inf
@@ -50,7 +50,7 @@ def replay(msgs, cfg, matching, scan=True):
         if topic == "/odom":
             core.on_wheel(now, d[1], d[2])
         elif topic == "/imu":
-            core.on_imu(now, s, d)
+            core.on_imu(now, s, *d)
         elif topic == "/scan":
             r, a = d
             core.on_scan(s, r, a, scan_to_points(r, a) + [LASER_X, 0.0] if scan else None)
@@ -82,7 +82,7 @@ def main():
         print(f"{b.rstrip('/').split('/')[-1]:14s} halfway {err[far]:.2f} m, end {err[-1]:.2f} m, worst {err.max():.2f} m, "
               f"yaw {math.degrees(np.abs(rows[:, 4]).max()):.1f} deg, std {rows[far, 5]:.2f}, "
               f"NEES above 5.99 for {100 * np.mean(rows[:, 6] > 5.99):.0f} % | "
-              f"{core.scan_updates} updates, {core.scan_slips} slips, {core.scan_rejected} rejected")
+              f"{core.slip.events} wheel slips felt, {core.scan_updates} updates, {core.scan_slips} slips, {core.scan_rejected} rejected")
 
 
 if __name__ == "__main__":

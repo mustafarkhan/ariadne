@@ -112,3 +112,19 @@ def test_reactor_building_position_holds_when_the_wheels_lie(fault):
     assert r.clearance_m > 0.3
     assert r.error_m < 0.3
     assert r.nees < 9.21
+
+
+def test_scans_carry_the_position_while_the_wheels_are_silent():
+    core = OdometryCore()
+    rng = np.random.default_rng(3)
+    for i in range(400):
+        t = i * 0.02
+        x = 0.4 * max(0.0, t - 3.0)
+        if t < 3.0:
+            core.on_wheel(t, 0.0, 0.0)
+        core.on_imu(t, t, 0.0)
+        core.tick(t)
+        if i % 5 == 0:
+            p = _view(np.array([x, 0.0, 0.0]), ROOM, rng)
+            core.on_scan(t, np.hypot(*p.T), np.arctan2(p[:, 1], p[:, 0]), p)
+    assert core.ekf.pose[0] == pytest.approx(x, abs=0.25)  # up to 0.2 m since the last keyframe

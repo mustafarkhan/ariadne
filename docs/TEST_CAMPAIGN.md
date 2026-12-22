@@ -66,12 +66,15 @@ distance.)
 
 ### Safety functions
 
+The depth check refuses satellite fixes only beyond 10 m (`gnss_max_depth_m`). Nearer the portal a slow spoofer
+can pass: in a Gazebo mission 4 of 125 fakes were accepted 8 to 10 m in and moved the position by about 0.3 m.
+
 | Check | Result |
 |---|---|
 | Jumping GNSS spoofer rejected | 400 / 400 |
 | Slow-walk spoofer rejected, with the new sky gate | 389 / 400 |
 | Slow-walk spoofer rejected, without it (old behaviour) | 13 / 400 |
-| Gazebo: stop after link loss (TREC-EOD R-07, ≤ 1 s) | 5 / 5, 0.2–0.3 s |
+| Gazebo: stop after link loss (TREC-EOD R-07, ≤ 1 s) | 5 / 5, 0.2–0.3 s after it is noticed, so up to 0.8 s after the cut (`link_lost_after_s` is 0.5 s) |
 | Gazebo: hold before acting | 5 / 5 |
 | Gazebo: holds safe when position std reaches 3 m | 5 / 5 |
 

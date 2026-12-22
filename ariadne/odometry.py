@@ -7,6 +7,8 @@ because the link-loss supervisor uses that uncertainty to decide whether the rob
   gyro quiet     yaw comes from the wheel odometry's turn rate, with a much larger sigma
   wheels quiet   the robot may still be moving: the position sigma grows by an assumed speed x time
   stall          wheel distance is ignored, and half of it is added to the position sigma
+  slip           (accelerometer) wheel distance is kept, but most of it is added to the position
+                 sigma until grip returns or a scan confirms the wheels
 
 Laser scan matching (``on_scan`` with ``points``) measures the motion the wheels get wrong. It is
 checked against the two sensors that fail differently before it may correct anything:
@@ -31,6 +33,7 @@ from . import se2
 from .fusion import SCAN, FusionConfig, PlanarEKF, UpdateResult
 from .plausibility import SkyGate
 from .scan_match import ScanMatchConfig, ScanMatcher
+from .slip import SlipConfig, SlipDetector
 from .stall import StallDetector
 
 
@@ -44,6 +47,10 @@ class OdometryConfig:
     standstill_rate: float = 0.03  # rad/s: largest mean gyro reading still taken for bias
     standstill_s: float = 1.0
     gnss_max_depth_m: float = 10.0
+    slip_sigma_share: float = 0.6  # of the wheel distance claimed while the wheels slip
+    # Grip that fades over many seconds escapes the slip detector. Set this above 0 to also distrust this
+    # share of the wheel distance no scan or fix has confirmed; the robot then holds sooner in straight tunnels.
+    unverified_sigma_share: float = 0.0
     # laser scan matching: a new keyframe after this much motion, or after key_s while the wheels turn
     # (few, long intervals: the errors that do not average out come once per keyframe)
     key_dist_m: float = 1.0
@@ -60,10 +67,12 @@ class OdometryConfig:
 
 class OdometryCore:
     def __init__(self, cfg: OdometryConfig | None = None, fusion: FusionConfig | None = None,
-                 matching: ScanMatchConfig | None = None):
+                 matching: ScanMatchConfig | None = None,
+                 slip: SlipConfig | None = None):
         self.cfg = cfg or OdometryConfig()
         self.ekf = PlanarEKF(fusion or FusionConfig())
         self.stall = StallDetector()
+        self.slip = SlipDetector(slip)
         self.sky = SkyGate(self.cfg.gnss_max_depth_m)
         self.sky.set_entry(self.ekf.pose[:2])  # where the node starts = the portal
         self.wheel_v = 0.0
@@ -76,6 +85,8 @@ class OdometryCore:
         self._stamp: float | None = None  # IMU time up to which the state has been propagated
         self._imu_now: float | None = None
         self._stall_dist = 0.0
+        self._slip_dist = 0.0
+        self.unverified_m = 0.0  # wheel distance since a scan or fix last confirmed the position
         self._blind_dist = 0.0
         self._still_t = 0.0
         self._still_w: deque[tuple[float, float]] = deque()  # (dt, gyro) while the wheels stand still
@@ -111,7 +122,9 @@ class OdometryCore:
         if self._now is None:
             self._now = now
 
-    def on_imu(self, now: float, stamp: float, gyro_z: float) -> None:
+    def on_imu(self, now: float, stamp: float, gyro_z: float, accel_x: float | None = None,
+               pitch_rate: float = 0.0) -> None:
+        """accel_x (m/s^2, forward, gravity included) and pitch_rate are optional: they enable slip detection."""
         if not (math.isfinite(gyro_z) and math.isfinite(stamp)):
             return
         self._imu_now = now
@@ -124,6 +137,8 @@ class OdometryCore:
         if dt <= 0:
             return  # duplicate, or already covered by the fallback in tick()
         self._stamp = stamp
+        if accel_x is not None and self.wheels_ok(now):
+            self.slip.update(dt, accel_x, pitch_rate, self.wheel_v)
         # one sample cannot stand for a long gap
         self._propagate(now, dt, gyro_z if dt <= self.cfg.imu_timeout_s else None)
 
@@ -161,6 +176,7 @@ class OdometryCore:
             return r, f"disagrees with odometry (NIS {r.nis:.1f}): jammed, spoofed or wrong marker?"
         if not is_gnss:
             self.sky.reanchor(self.ekf.pose[:2])  # a surveyed marker is trusted to correct the depth
+        self._stall_dist = self._slip_dist = self._blind_dist = self.unverified_m = 0.0
         return r, ""
 
     # ---------------------------------------------------------------- laser scan matching
@@ -249,8 +265,10 @@ class OdometryCore:
         self.scan_slips += slip
         self.scan_updates += 1
         self.scan_note = "ok" if m.observed else "ok, distance along the tunnel from the wheels"
+        if m.observed and not slip:
+            self.slip.confirm()
         if m.observed:  # the motion since the keyframe is known: nothing left to be unsure about
-            self._stall_dist = self._blind_dist = 0.0
+            self._stall_dist = self._slip_dist = self._blind_dist = self.unverified_m = 0.0
 
     @staticmethod
     def _seen(cov: np.ndarray) -> np.ndarray:
@@ -271,7 +289,8 @@ class OdometryCore:
         v = self.wheel_v if wheels else 0.0
         w = gyro if gyro is not None else (self.wheel_w if wheels else 0.0)
         dist = v * dt
-        self._path += abs(dist)
+        # while the wheels are silent, the most the robot may have moved: bounds what a scan may claim
+        self._path += abs(dist) if wheels else max(abs(self.wheel_v), self.cfg.blind_speed) * dt
         self.stall.add_wheel(dist, (w - float(self.ekf.x[3]) if gyro is not None else w) * dt)
         if self.stall.stalled:
             # up to half of the claimed distance may be real motion we cannot see
@@ -280,6 +299,13 @@ class OdometryCore:
             dist = 0.0
         else:
             self._stall_dist = 0.0
+        if self.slip.slipping:
+            d0, self._slip_dist = self._slip_dist, self._slip_dist + abs(dist)
+            self._add_distance_sigma(d0, self._slip_dist, self.cfg.slip_sigma_share)
+        else:
+            self._slip_dist = 0.0
+        u0, self.unverified_m = self.unverified_m, self.unverified_m + abs(dist)
+        self._add_distance_sigma(u0, self.unverified_m, self.cfg.unverified_sigma_share)
         if wheels:
             self._blind_dist = 0.0
         else:
@@ -308,6 +334,12 @@ class OdometryCore:
         self._gyro_used = gyro is not None
         if self._stamp is not None:
             self._dr_log.append((self._stamp, self._dr, self._path))
+
+    def _add_distance_sigma(self, before: float, after: float, share: float) -> None:
+        """The same along the heading only: slip falsifies the distance, not the side."""
+        th = float(self.ekf.x[2])
+        u = np.array([math.cos(th), math.sin(th)])
+        self.ekf.P[:2, :2] += share**2 * (after**2 - before**2) * np.outer(u, u)
 
     def _reset_still(self) -> None:
         self._still_t = 0.0

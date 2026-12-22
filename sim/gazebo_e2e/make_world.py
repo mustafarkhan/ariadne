@@ -19,6 +19,8 @@ ap.add_argument("--env", default="service_tunnel")
 ap.add_argument("--length", type=float, default=70.0)
 ap.add_argument("--out", default="/tmp/e2e")
 ap.add_argument("--lidar", action="store_true", help="2-D laser scanner on the robot (/scan)")
+ap.add_argument("--bar", type=float, default=0.0,
+                help="low bar across the floor this many metres in: the wheels spin against it, the laser sees over it")
 ap.add_argument("--video", action="store_true", help="materials, lights, props and cameras for the demo video")
 ap.add_argument("--hd", action="store_true", help="with --video: PBR concrete textures, 1280x720 cameras, hero camera")
 ap.add_argument("--cam-hz", type=float, default=5.0, help="camera update rate")
@@ -122,9 +124,11 @@ robot = """
         <collision name="c"><geometry><box><size>0.7 0.5 0.2</size></box></geometry></collision>
 ROBOT_VISUALS
         VIDEO_EXTRAS
-        <sensor name="imu" type="imu"><always_on>1</always_on><update_rate>50</update_rate><topic>imu</topic>
-          <imu><angular_velocity><z><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev>
-            <bias_mean>0.0015</bias_mean><bias_stddev>0.0005</bias_stddev></noise></z></angular_velocity></imu></sensor>
+        <sensor name="imu" type="imu"><always_on>1</always_on><update_rate>250</update_rate><topic>imu</topic>
+          <imu><angular_velocity><z><noise type="gaussian"><mean>0</mean><stddev>0.0067</stddev>
+            <bias_mean>0.0015</bias_mean><bias_stddev>0.0005</bias_stddev></noise></z>
+            <y><noise type="gaussian"><mean>0</mean><stddev>0.0067</stddev><bias_mean>0.0015</bias_mean><bias_stddev>0.0005</bias_stddev></noise></y></angular_velocity>
+            <linear_acceleration><x><noise type="gaussian"><mean>0</mean><stddev>0.45</stddev><bias_mean>0.05</bias_mean><bias_stddev>0.02</bias_stddev></noise></x></linear_acceleration></imu></sensor>
       </link>
       <link name="left"><pose>0 0.3 -0.02 -1.5707 0 0</pose><inertial><mass>2</mass><inertia><ixx>0.02</ixx><iyy>0.02</iyy><izz>0.02</izz></inertia></inertial>
         <collision name="c"><geometry><cylinder><radius>0.1</radius><length>0.08</length></cylinder></geometry></collision></link>
@@ -216,6 +220,18 @@ if a.video:
     scene = f"""<scene><ambient>{ambient} {ambient} {ambient} 1</ambient><background>0 0 0 1</background><shadows>false</shadows><grid>false</grid></scene>
   <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>"""
 floor_mat = mat(floor_rgb)
+bar = ""
+if a.bar:
+    left = a.bar
+    for p, q in zip(centre[:-1], centre[1:]):
+        L = float(np.linalg.norm(q - p))
+        if left <= L:
+            break
+        left -= L
+    x, y = p + (q - p) * min(1.0, left / L)
+    bar = f"""<model name="bar"><static>true</static><pose>{x:.3f} {y:.3f} 0.07 0 0 {math.atan2(*(q - p)[::-1]):.4f}</pose><link name="l">
+    <collision name="c"><geometry><box><size>0.1 {w.width:.2f} 0.14</size></box></geometry></collision>
+    <visual name="v"><geometry><box><size>0.1 {w.width:.2f} 0.14</size></box></geometry></visual></link></model>"""
 
 sdf = f"""<?xml version="1.0"?>
 <sdf version="1.9"><world name="tunnel">
@@ -230,6 +246,7 @@ sdf = f"""<?xml version="1.0"?>
     <visual name="v"><geometry><plane><normal>0 0 1</normal><size>2000 2000</size></plane></geometry>{floor_mat}</visual></link></model>
   {''.join(boxes)}
   {''.join(props)}
+  {bar}
   {robot}
 </world></sdf>"""
 open(os.path.join(a.out, "world.sdf"), "w").write(sdf)

@@ -66,7 +66,8 @@ ros2 launch ariadne_ros ariadne.launch.py vo_checkpoint:=$PWD/../runs/vo.pt retu
 earthquake rubble and tunnel fires), plus five full-stack ROS 2 + Gazebo runs.
 Full report: [`docs/TEST_CAMPAIGN.md`](docs/TEST_CAMPAIGN.md).
 
-- Link loss: stops in 0.2–0.3 s in Gazebo (requirement: 1 s), holds, and refuses
+- Link loss: stops in Gazebo within 0.2–0.3 s of noticing it. Noticing takes up to 0.5 s
+  without a heartbeat, so about 0.8 s from the cut (requirement: 1 s). Holds, and refuses
   to drive back when its position std reaches the limit.
 - Spoofed GNSS: 400/400 jumping spoofs rejected; 389/400 slow-walk spoofs rejected
   with the new "no satellites underground" check (13/400 without it).

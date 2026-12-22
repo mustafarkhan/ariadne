@@ -19,13 +19,14 @@ import numpy as np
 
 from .. import se2
 from ..odometry import OdometryCore
+from ..slip import SlipConfig
 from ..render.world import World, _raycast, make_tunnel
 from ..scan_match import scan_to_points
 from .environments import ENVIRONMENTS
 
 ANGLES = np.linspace(-math.pi, math.pi, 360)
 FAULTS = {  # share of the claimed wheel distance that really happens, between 8 and 14 m
-    "none": 1.0, "slide": 0.4, "wedged": 0.0}
+    "none": 1.0, "slide": 0.4, "wedged": 0.0, "fade": 0.4}  # fade: grip is lost over 5 s, not at once
 
 
 @dataclass
@@ -45,7 +46,7 @@ def simulate_scan(world: World, pose: np.ndarray, rng, max_range: float = 12.0, 
 
 
 def drive(seed: int, env: str = "service_tunnel", distance: float = 30.0, fault: str = "none", scan: bool = True,
-          speed: float = 0.6, latency_s: float = 0.04, scan_hz: float = 10.0) -> DriveResult:
+          speed: float = 0.6, accel: bool = True, slip: SlipConfig | None = None, pitch_noise: float = 0.003, latency_s: float = 0.04, scan_hz: float = 10.0) -> DriveResult:
     rng = np.random.default_rng(seed)
     world = make_tunnel(seed, length_m=distance * 1.5 + 20, **ENVIRONMENTS[env].world)
     c = np.asarray(world.centerline)
@@ -53,14 +54,15 @@ def drive(seed: int, env: str = "service_tunnel", distance: float = 30.0, fault:
     c = np.vstack([np.linspace(p, q, 9)[:-1] for p, q in zip(c[:-1], c[1:])] + [c[-1:]])
     d0 = c[1] - c[0]
     truth = np.array([*(c[0] + d0 / np.linalg.norm(d0)), math.atan2(d0[1], d0[0])])
-    core = OdometryCore()
+    core = OdometryCore(slip=slip)
     core.ekf.reset(truth)
     core.sky.set_entry(truth[:2])
     scale, bias = 1 + rng.normal(0, 0.02), rng.normal(0, 0.002)
     dt, t, travelled, target, stuck_wheel = 0.02, 0.0, 0.0, 1, 0.0
     every, late = round(1 / scan_hz / dt), round(latency_s / dt)
     waiting: deque = deque()
-    k, clearance = 0, math.inf
+    k, clearance, v_cmd = 0, math.inf, 0.0
+    grip, v_true, a_felt, pitch, accel_bias, pitch_bias = 1.0, 0.0, 0.0, 0.0, rng.normal(0, 0.1), rng.normal(0, 0.003)
     while travelled < distance:
         v = w = 0.0
         if t > 5.0:  # stand still first: gyro calibration
@@ -68,18 +70,33 @@ def drive(seed: int, env: str = "service_tunnel", distance: float = 30.0, fault:
                 target += 1
             to = c[target] - truth[:2]
             b = float(se2.wrap(math.atan2(to[1], to[0]) - truth[2]))
-            v, w = speed * max(0.0, math.cos(b)), float(np.clip(2 * b, -0.8, 0.8))
+            v_cmd += float(np.clip(speed * max(0.0, math.cos(b)) - v_cmd, -dt, dt))  # at most 1 m/s^2
+            v, w = v_cmd, float(np.clip(2 * b, -0.8, 0.8))
         real = FAULTS[fault] if 8.0 <= travelled < 14.0 else 1.0
         if real == 0.0:  # wedged for 6 m of wheel distance, then free again
             stuck_wheel += v * dt
             real, w = (0.0, 0.0) if stuck_wheel < 6.0 else (1.0, w)
+        # vehicles change speed over a few tenths of a second, or over seconds when grip fades
+        tau = 2.0 if fault == "fade" else 0.15
+        grip += (real - grip) * dt / tau
+        if stuck_wheel and stuck_wheel < 6.0:
+            grip = 0.0 if grip < 0.02 else grip
+        real = grip
+        v_new = v * real
+        a_felt += ((v_new - v_true) / dt - a_felt) * dt / 0.05
+        v_true = v_new
+        # uneven floor: ramps up to about 5 degrees and small bumps
+        new_pitch = (0.06 * math.sin(travelled / 3.0) * math.sin(travelled / 7.0) + 0.01 * math.sin(travelled * 9.0))
+        pitch_rate, pitch = (new_pitch - pitch) / dt, new_pitch
         step = np.array([v * dt * real, rng.normal(0, 0.03) * v * dt, w * dt])
         truth = se2.compose(truth, step)
         travelled += abs(step[0])
         t += dt
         k += 1
         core.on_wheel(t, v * scale, w)
-        core.on_imu(t, t, w + bias + rng.normal(0, 0.003 / math.sqrt(dt) * 0.3))
+        core.on_imu(t, t, w + bias + rng.normal(0, 0.003 / math.sqrt(dt) * 0.3),
+                    a_felt - 9.81 * math.sin(pitch) + accel_bias + rng.normal(0, 0.3) if accel else None,
+                    pitch_rate + pitch_bias + rng.normal(0, pitch_noise))
         core.tick(t)
         if k % every == 0:
             clearance = min(clearance, world.dist_to_walls(truth[:2]))
